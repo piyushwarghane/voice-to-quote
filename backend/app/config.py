@@ -61,5 +61,15 @@ class Settings(BaseSettings):
     # Admin API
     admin_token: str = "change-me-admin"
 
+    # Dashboard login (Phase 5): a code sent on WhatsApp, then a session cookie
+    auth_secret: str = "change-me-auth-secret"  # HMAC key for stored code/session hashes; set a long random value
+    login_code_minutes: int = 10
+    login_codes_per_hour: int = 5  # per phone number
+    login_code_attempts: int = 5  # wrong guesses before a code is burnt
+    session_days: int = 30
+    # Secure cookie flag. Default: on when PUBLIC_BASE_URL is https. The dashboard proxies /api/* to this
+    # app (dashboard/next.config.ts), so the cookie is first-party on the dashboard's own domain.
+    cookie_secure: bool | None = None
+
 
 settings = Settings()

@@ -14,6 +14,7 @@ os.environ["ADMIN_TOKEN"] = "test-admin"
 os.environ["RUN_WORKER_IN_APP"] = "false"  # tests drain the queue explicitly
 os.environ["STORAGE_BACKEND"] = "local"
 os.environ["SENTRY_DSN"] = ""
+os.environ["ENVIRONMENT"] = "test"  # not "dev": dev without a WhatsApp token logs login codes instead of sending
 
 from decimal import Decimal  # noqa: E402
 

@@ -101,7 +101,10 @@ async def test_no_nudge_after_customer_replied(contractor):
     wa, convo, qid = await _confirmed_with_phone()
     await convo.handle(Inbound("s1", PHONE, "button", button_id=f"send:{qid}"))
     with SessionLocal() as db:
-        db.add(InboundMessage(wa_message_id="cq1", from_phone=CUST, kind="text"))
+        # Explicit time: Windows' clock can stamp the reply with the same instant as sent_at
+        sent_at = db.get(Quote, qid).sent_at
+        db.add(InboundMessage(wa_message_id="cq1", from_phone=CUST, kind="text",
+                              created_at=sent_at + timedelta(minutes=5)))
         db.commit()
     await convo.nudge_quote(qid, 1)
     assert _templates(wa, "quote_reminder") == []

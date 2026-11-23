@@ -46,6 +46,8 @@ from app.config import settings
 from app.db import SessionLocal
 from app.jobs import PAYMENT_REMINDER as PAYMENT_REMINDER_JOB
 from app.jobs import QUOTE_NUDGE, WA_INBOUND, enqueue
+from app import ledger
+from app.ledger import INVOICE_SENT_STATES, Due, PaymentError, milestones_of  # noqa: F401  (re-exported)
 from app.models import (Contractor, InboundMessage, Job, Milestone, OutboundMessage, PendingMedia, Quote,
                         RateCardDraft, RateItem)
 from app.payments.upi import payable_amount, valid_vpa
@@ -88,7 +90,6 @@ STATUS_RANK = {"accepted": 0, "sent": 1, "delivered": 2, "read": 3}
 CUSTOMER_ACTIONS = {tpl.ACCEPT, tpl.ASK}
 FIRST_CONTACT = (tpl.QUOTE_SENT, tpl.INVOICE_SENT)  # templates that carry the document itself
 SENT_STATES = ("sent", "viewed", "accepted", "paid")
-INVOICE_SENT_STATES = ("sent", "viewed", "paid")
 
 
 @dataclass
@@ -121,28 +122,11 @@ def _now() -> datetime:
 
 
 def _rupees(amount) -> str:
-    return inr(amount).removesuffix(".00")
+    return ledger.rupees(amount)
 
 
 def _noun(quote: Quote) -> str:
     return "Invoice" if quote.kind == "invoice" else "Quote"
-
-
-@dataclass
-class Due:
-    """Something a customer owes: an unpaid invoice we sent, or the next milestone of an accepted quote."""
-
-    button_id: str  # paid:{invoice_id} | msp:{milestone_id}
-    who: str
-    amount: Decimal
-    label: str  # e.g. "invoice INV/26-27/0002" or "Advance 40% (quote Q/26-27/0001)"
-
-    def text(self) -> str:
-        return f"{self.who} — {self.label} — ₹{_rupees(self.amount)}"
-
-
-def milestones_of(db: Session, quote_id: int) -> list[Milestone]:
-    return list(db.scalars(select(Milestone).where(Milestone.quote_id == quote_id).order_by(Milestone.seq)))
 
 
 def amount_due(db: Session, quote: Quote, c: Contractor) -> tuple[Decimal, str, bool]:
@@ -512,6 +496,7 @@ class Conversation:
         quote.customer_phone = normalize_in_phone(extraction.customer_phone) or quote.customer_phone
         quote.site_address = extraction.site_address
         quote.site_state_code = site_code
+        quote.readbacks = (quote.readbacks or 0) + 1
         db.commit()
 
         totals = compute_totals(lines, c.state_code, quote.site_state_code, c.gst_scheme)
@@ -565,6 +550,7 @@ class Conversation:
         questions += invoice_field_questions(quote.customer_name, gstin, quote.site_address, totals.grand_total,
                                              c.gst_scheme)
         quote.questions = questions
+        quote.readbacks = (quote.readbacks or 0) + 1
         db.commit()
 
         notes = []
@@ -791,23 +777,16 @@ class Conversation:
         return "\n".join(out)
 
     def _invoice_sent(self, db: Session, ms: Milestone) -> bool:
-        inv = db.get(Quote, ms.invoice_id) if ms.invoice_id else None
-        return inv is not None and inv.status in INVOICE_SENT_STATES
+        return ledger.invoice_sent(db, ms)
 
     def _accepted_milestones(self, db: Session, c: Contractor) -> list[tuple[Milestone, Quote]]:
-        """All milestones of accepted quotes (newest quotes first)."""
-        return list(db.execute(
-            select(Milestone, Quote).join(Quote, Milestone.quote_id == Quote.id)
-            .where(Quote.contractor_id == c.id, Quote.status == "accepted")
-            .order_by(Quote.accepted_at.desc(), Milestone.seq)
-        ).all())
+        return ledger.accepted_milestones(db, c)
 
     def _milestone_open(self, db: Session, ms: Milestone) -> bool:
-        """No invoice sent for it yet."""
-        return ms.status != "invoiced" and not self._invoice_sent(db, ms)
+        return ledger.milestone_open(db, ms)
 
     def _open_milestones(self, db: Session, c: Contractor) -> list[tuple[Milestone, Quote]]:
-        return [(ms, q) for ms, q in self._accepted_milestones(db, c) if self._milestone_open(db, ms)]
+        return ledger.open_milestones(db, c)
 
     async def _on_milestone_text(self, db: Session, c: Contractor, text: str) -> bool:
         """'carcass ho gaya' / 'balance ka bill bhejo': start the matching milestone invoice.
@@ -882,24 +861,7 @@ class Conversation:
         await self._reprice_bill_and_readback(db, c, inv, bill)
 
     def _payments_due(self, db: Session, c: Contractor) -> list[Due]:
-        dues: list[Due] = []
-        invoices = db.scalars(
-            select(Quote).where(Quote.contractor_id == c.id, Quote.kind == "invoice", Quote.status.in_(("sent", "viewed")))
-            .order_by(Quote.sent_at.desc())
-        ).all()
-        for inv in invoices:
-            dues.append(Due(f"paid:{inv.id}", inv.customer_name or f"+{inv.customer_phone}", inv.grand_total,
-                            f"invoice {inv.number}"))
-        accepted = db.scalars(
-            select(Quote).where(Quote.contractor_id == c.id, Quote.kind == "quote", Quote.status == "accepted")
-            .order_by(Quote.accepted_at.desc())
-        ).all()
-        for q in accepted:
-            nxt = next((m for m in milestones_of(db, q.id) if m.status != "paid"), None)
-            if nxt is not None and not self._invoice_sent(db, nxt):  # a sent invoice is listed above
-                dues.append(Due(f"msp:{nxt.id}", q.customer_name or f"+{q.customer_phone}", nxt.amount,
-                                f"{nxt.name} {pct_text(nxt.percent)}% (quote {q.number})"))
-        return dues
+        return ledger.payments_due(db, c)
 
     async def _on_paid_text(self, db: Session, c: Contractor, text: str) -> None:
         dues = self._payments_due(db, c)
@@ -922,37 +884,28 @@ class Conversation:
         )
 
     async def _mark_invoice_paid(self, db: Session, c: Contractor, ref: str) -> None:
-        inv = db.get(Quote, int(ref)) if ref.isdigit() else None
-        if inv is None or inv.contractor_id != c.id or inv.kind != "invoice" or inv.status not in ("confirmed", "sent", "viewed", "paid"):
+        try:
+            inv, ms, already = ledger.mark_invoice_paid(db, c, int(ref) if ref.isdigit() else -1)
+        except PaymentError:
             await self.wa.send_text(c.wa_phone, "Yeh invoice ab active nahi hai.")
             return
-        if inv.status == "paid":
+        if already:
             await self.wa.send_text(c.wa_phone, f"Invoice {inv.number} pehle hi paid hai.")
             return
-        now = _now()
-        inv.status, inv.paid_at = "paid", now
-        ms = db.scalar(select(Milestone).where(Milestone.invoice_id == inv.id))
-        if ms is not None:
-            ms.status, ms.paid_at = "paid", now
-        db.commit()
-        who = inv.customer_name or f"+{inv.customer_phone}"
-        await self.wa.send_text(c.wa_phone, f"✅ {who} — invoice {inv.number} ₹{_rupees(inv.grand_total)} paid. "
+        await self.wa.send_text(c.wa_phone, f"✅ {ledger.who(inv)} — invoice {inv.number} ₹{_rupees(inv.grand_total)} paid. "
                                             f"Reminder band.{self._next_stage_hint(db, ms)}")
 
     async def _mark_milestone_paid(self, db: Session, c: Contractor, ref: str) -> None:
-        ms = db.get(Milestone, int(ref)) if ref.isdigit() else None
-        quote = db.get(Quote, ms.quote_id) if ms else None
-        if quote is None or quote.contractor_id != c.id or quote.status != "accepted":
+        try:
+            ms, quote, already = ledger.mark_milestone_paid(db, c, int(ref) if ref.isdigit() else -1)
+        except PaymentError:
             await self.wa.send_text(c.wa_phone, "Yeh stage ab active nahi hai.")
             return
-        if ms.status == "paid":
+        if already:
             await self.wa.send_text(c.wa_phone, f"{ms.name} pehle hi paid hai.")
             return
-        ms.status, ms.paid_at = "paid", _now()
-        db.commit()
-        who = quote.customer_name or f"+{quote.customer_phone}"
-        await self.wa.send_text(c.wa_phone, f"✅ {who} — {ms.name} ₹{_rupees(ms.amount)} paid (quote {quote.number})."
-                                            f"{self._next_stage_hint(db, ms)}")
+        await self.wa.send_text(c.wa_phone, f"✅ {ledger.who(quote)} — {ms.name} ₹{_rupees(ms.amount)} paid "
+                                            f"(quote {quote.number}).{self._next_stage_hint(db, ms)}")
 
     def _next_stage_hint(self, db: Session, ms: Milestone | None) -> str:
         if ms is None:
@@ -968,10 +921,8 @@ class Conversation:
 
     async def _payment_status(self, db: Session, c: Contractor) -> None:
         dues = self._payments_due(db, c)
-        upcoming = []
-        for ms, q in self._open_milestones(db, c):
-            if ms.status == "pending" and not any(d.button_id == f"msp:{ms.id}" for d in dues):
-                upcoming.append(f"• {q.customer_name or q.number} — {ms.name} ₹{_rupees(ms.amount)}")
+        upcoming = [f"• {q.customer_name or q.number} — {ms.name} ₹{_rupees(ms.amount)}"
+                    for ms, q in ledger.upcoming_stages(db, c, dues)]
         if not dues and not upcoming:
             await self.wa.send_text(c.wa_phone, "✅ Koi baaki payment nahi hai.")
             return

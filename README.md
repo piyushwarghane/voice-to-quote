@@ -6,7 +6,9 @@ A contractor sends a Hinglish or Marathi voice note and site photos on WhatsApp 
 
 **Phase 2:** the contractor taps **📤 Customer ko bhejo** → the customer gets the PDF as a `quote_sent` template with **Accept** / **Question** buttons and a **Pay via UPI** link (`/pay/{token}`: UPI deep link + QR to the contractor's own VPA, optional advance %) → delivery/read statuses tracked → the contractor is pinged on accept, and customer questions are relayed. Place of supply follows the site's state (IGST when it differs). PDF uses Noto Sans + Noto Sans Devanagari with the ₹ sign.
 
-Coming next (see the plan): paper bill → invoice, follow-ups and milestone invoices, and a dashboard.
+**Phase 3–4:** paper bill → GST invoice, rate card from old quotes, day-2/day-5 nudges, payment schedules with milestone invoices and payment reminders.
+
+**Phase 5:** a web dashboard (`dashboard/`, Next.js). The contractor logs in with a code on WhatsApp. They can see quotes, customers and what's owed, mark payments received, bulk-edit the rate card (CSV too) and set their GST/UPI/payment schedule. Pilot metrics are at `GET /admin/metrics`. See `dashboard/README.md`; `python -m scripts.seed_demo` gives you demo data.
 
 ## How it works
 

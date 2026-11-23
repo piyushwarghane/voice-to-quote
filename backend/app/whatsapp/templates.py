@@ -16,6 +16,7 @@ QUOTE_UPDATE = "quote_update"  # to the contractor when their 24 h window is clo
 QUOTE_REMINDER = "quote_reminder"  # to the customer: day-2 / day-5 nudge on an unanswered quote
 PAYMENT_REMINDER = "payment_reminder"  # to the customer: +3 / +7 days on an unpaid invoice
 INVOICE_SENT = "invoice_sent"  # to the customer: invoice PDF + pay link (paper bill or payment milestone)
+LOGIN_OTP = "login_otp"  # to the contractor: dashboard login code, when their 24 h window is closed
 
 ACCEPT, ASK = "accept", "ask"  # quick-reply payload prefixes: "accept:{public_token}"
 
@@ -83,6 +84,16 @@ def definitions(sample_pdf_handle: str) -> list[dict]:
                 {"type": "BUTTONS", "buttons": [pay_button]},
             ],
         },
+        {
+            # AUTHENTICATION templates have Meta's fixed wording ("<code> is your verification code.");
+            # only these options are ours. The copy-code button carries the code too.
+            "name": LOGIN_OTP, "language": lang, "category": "AUTHENTICATION",
+            "components": [
+                {"type": "BODY", "add_security_recommendation": True},
+                {"type": "FOOTER", "code_expiration_minutes": settings.login_code_minutes},
+                {"type": "BUTTONS", "buttons": [{"type": "OTP", "otp_type": "COPY_CODE", "text": "Copy code"}]},
+            ],
+        },
     ]
 
 
@@ -136,4 +147,12 @@ def payment_reminder_components(customer: str, amount: str, business: str, what:
     return [
         {"type": "body", "parameters": [param(customer), param(amount), param(business), param(what)]},
         {"type": "button", "sub_type": "url", "index": "0", "parameters": [{"type": "text", "text": token}]},
+    ]
+
+
+def login_otp_components(code: str) -> list[dict]:
+    """The code goes in the body and again in the copy-code button (sent as a URL button parameter)."""
+    return [
+        {"type": "body", "parameters": [{"type": "text", "text": code}]},
+        {"type": "button", "sub_type": "url", "index": "0", "parameters": [{"type": "text", "text": code}]},
     ]

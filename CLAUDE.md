@@ -6,15 +6,18 @@ A WhatsApp-only quoting product for small Indian contractors (interiors, modular
 **Full plan** (competitors, roadmap, unit economics): `C:\Users\acer\.claude\plans\pasted-content-id-3917-a-small-humming-valley.md`.
 
 ## Status
-- Phase 1 (core quote loop), Phase 2 (customer sending), hardening, Phase 3 and Phase 4 are done. 186 tests pass.
+- Phase 1 (core quote loop), Phase 2 (customer sending), hardening, Phase 3, Phase 4 and the Phase 5 dashboard are done. 200 backend tests pass.
   - Phase 2 covers: send button → `quote_sent` template → Accept/Question → `/pay/{token}` UPI page, delivery statuses, the 24-hour-window fallback, IGST by site state, and the Noto/Devanagari PDF.
   - Hardening covers: DB job queue (`app/jobs.py`), Alembic migrations, S3/R2 storage, Sentry, per-call LLM usage logs, WhatsApp HTTP retries.
   - Phase 3 covers: photo or PDF of a paper bill → `read_bill` (vision) → `pipeline/bill.py` checks (qty×rate vs amount, line sum vs written total, unclear digits, GST % from paper/rate card/question, inclusive vs exclusive always asked) → invoice draft (`Quote.kind="invoice"`, `INV/{FY}/0001`) → same confirm/send loop with the `invoice_sent` template. Photos of old quotes → `RateCardDraft` → contractor taps save (GST-inclusive rates are split).
   - Phase 4 covers: `quote_reminder` nudges on day 2 and day 5 (skipped once the customer accepts or replies); a view ping to the contractor (inside the 24 h window only); payment schedules (`Contractor.milestones`, else `advance_percent` + balance, else one full payment) frozen into `Milestone` rows when a quote is confirmed; the customer's pay link asks for milestone 1; "carcass ho gaya" / "balance ka bill bhejo" → milestone invoice draft → same confirm/send loop; `payment_reminder` at +3 and +7 days; "paisa aa gaya" → pick → paid (invoice `paid`, milestone `paid`, reminders stop); "hisaab" lists what's owed. Payment is marked by the contractor (no Razorpay webhook yet).
-- Not yet verified against the live Claude, Sarvam or WhatsApp services, in Docker, on Postgres (the suite supports `TEST_DATABASE_URL`, see `tests/conftest.py`), or against a real S3/R2 bucket. **Templates have not been submitted to Meta yet** (`scripts/create_templates.py`).
+  - Phase 5 covers: `dashboard/` (Next.js), logged in with a 6-digit WhatsApp code (`app/auth.py`: text inside the 24 h window, else the `login_otp` AUTHENTICATION template; hashed codes, rate limit, httpOnly session cookie). `/api` (`app/dashboard_api.py`), scoped to the logged-in contractor: quotes/invoices (list, detail, PDF), customers, payments (`app/ledger.py`, shared with WhatsApp "hisaab" / "paisa aa gaya"; mark received), rate card (save by id, CSV preview/export, per-row errors), settings (profile, GST, UPI, payment schedule). Pilot metrics (`app/metrics.py`: time from voice note to sent, corrections = `Quote.readbacks` - 1, accept rate, days to advance) on the home page and `GET /admin/metrics`. `scripts/seed_demo.py` fills a demo contractor.
+  - The dashboard never sends anything to a customer.
+- Pilot (10–20 contractors in Pune) not started: onboard them with `POST /admin/contractors`, watch `/admin/metrics`.
+- Not yet verified against the live Claude, Sarvam or WhatsApp services, in Docker, on Postgres (the suite supports `TEST_DATABASE_URL`, see `tests/conftest.py`), or against a real S3/R2 bucket. **Templates have not been submitted to Meta yet** (`scripts/create_templates.py`), including `login_otp`.
 - Langfuse deferred: the `llm_call` log lines cover cost per quote for now.
 - Not built from the plan's 3c: quote `rejected` / `expired` states, a receipt voucher for advances, and Razorpay payment webhooks.
-- Next: Phase 5 (Next.js dashboard, Pune pilot).
+- Next: the Pune pilot, then Phase 6 (Razorpay webhooks, Tally export, multi-user).
 
 ## Commands (run from `backend/`)
 - Tests: `.venv/Scripts/python -m pytest -q` (no network; fakes for WhatsApp, LLM and STT; `moto` for S3)
@@ -22,6 +25,8 @@ A WhatsApp-only quoting product for small Indian contractors (interiors, modular
 - Separate worker process (optional): `.venv/Scripts/python -m app.worker` with `RUN_WORKER_IN_APP=false` on the web app
 - Terminal simulator, no WhatsApp needed (needs `ANTHROPIC_API_KEY` in `.env`): `.venv/Scripts/python -m scripts.simulate`
 - Server: `.venv/Scripts/uvicorn app.main:app --reload`
+- Demo data for the dashboard: `.venv/Scripts/python -m scripts.seed_demo`. Log in as 99999 00001; with `ENVIRONMENT=dev` and no `WA_ACCESS_TOKEN`, the code is printed in the server log.
+- Dashboard (from `dashboard/`): `npm run dev` (port 3000, proxies `/api` to `BACKEND_URL`, default :8000). Checks: `npm run lint`, `npx tsc --noEmit`, `npm run build`. Next 16: read `node_modules/next/dist/docs/` before changing Next code (see `dashboard/AGENTS.md`).
 - Production-like: `docker compose up --build` (app + Postgres)
 - Windows machine. ffmpeg is **not** installed locally (the Docker image has it).
 
@@ -49,7 +54,12 @@ A WhatsApp-only quoting product for small Indian contractors (interiors, modular
 | `whatsapp/client.py` | `Messenger` Protocol + `WhatsAppCloud` (text, buttons with optional PDF header, document, `upload_media`, `send_template` → wamid). Files are `Doc(bytes, filename)`. Retries 429/5xx/network per request |
 | `whatsapp/templates.py` | `quote_sent`, `quote_update`, `invoice_sent`, `quote_reminder`, `payment_reminder`. Template definitions (submitted by `scripts/create_templates.py`) **and** their send-time components, kept in one file so the order of variables and buttons can't drift |
 | `payments/upi.py` | VPA check, advance amount, `upi://pay` URI, QR SVG (segno). Served by `GET /pay/{token}`; the PDF is at `GET /q/{token}.pdf` |
+| `auth.py`, `dashboard_api.py` | Dashboard login (WhatsApp code → `vq_session` cookie; `LoginCode` / `DashboardSession`, hashes only) and the `/api` router. `check_profile` validates contractor settings for both the dashboard and `/admin/contractors` |
+| `ledger.py` | What customers owe (`payments_due`, `upcoming_stages`) and `mark_invoice_paid` / `mark_milestone_paid`. Used by both `conversation.py` and the dashboard |
+| `metrics.py` | Pilot metrics per contractor and across the pilot (`/api/stats`, `/admin/metrics`) |
 | `pipeline/states.py`, `pipeline/phone.py` | GST state codes from a state name (place of supply); Indian mobile → E.164 digits |
+
+Dashboard (`../dashboard/`): Next.js 16 + Tailwind 4 + shadcn/ui (Base UI) + SWR. Client-side pages that use `src/lib/api.ts`. Components that read the URL must sit inside `<Suspense>` (Cache Components). See `dashboard/README.md`.
 
 Dependencies are injected through Protocols. Tests use the fakes in `tests/test_flow.py`; keep new external services behind a Protocol the same way.
 
@@ -61,6 +71,7 @@ Dependencies are injected through Protocols. Tests use the fakes in `tests/test_
 - **First contact with a customer is always an approved template**, never free-form text.
 - GST rates live on rate-card rows (config), never hard-coded. See the `gst-rules` skill; it is unreviewed until a CA signs off.
 - Never commit `.env` or real customer data. Storage buckets stay private; Sentry never receives request bodies.
+- **The dashboard never messages a customer.** Sending stays a WhatsApp ✅ tap. Every `/api` route except login is scoped to the session's contractor (another contractor's id returns 404).
 - **`Conversation.handle` is at-most-once:** it must never raise into the job queue (a retry would re-run Claude and create duplicate drafts). Transient WhatsApp errors are retried per request in the client instead.
 
 ## Conventions

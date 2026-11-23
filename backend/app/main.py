@@ -15,14 +15,16 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
+from app.dashboard_api import check_profile
+from app.dashboard_api import router as dashboard_router
 from app.conversation import Conversation, Inbound, StatusUpdate, amount_due
 from app.db import SessionLocal, init_db
 from app.jobs import enqueue
+from app.metrics import pilot_metrics
 from app.models import Contractor, InboundMessage, Quote, RateItem
 from app.observability import init_observability
 from app.pdf.render import pdf_filename
 from app.payments.upi import qr_svg, upi_uri, valid_vpa
-from app.pipeline.followups import ScheduleError, parse_schedule
 from app.pipeline.words import inr
 from app.ratecard import RateCardError, parse_rate_card_csv
 from app.storage import get_storage
@@ -58,6 +60,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Voice-to-Quote", lifespan=lifespan)
+app.include_router(dashboard_router)
 
 
 @app.get("/health")
@@ -229,7 +232,7 @@ async def quote_pdf(token: str):
                     headers={"Content-Disposition": f'inline; filename="{filename}"', "Cache-Control": "private"})
 
 
-# ---------------- Admin (onboarding until the dashboard exists) ----------------
+# ---------------- Admin (onboarding pilot contractors, pilot metrics) ----------------
 def require_admin(x_admin_token: str = Header()):
     if not hmac.compare_digest(x_admin_token, settings.admin_token):
         raise HTTPException(401, "bad admin token")
@@ -253,22 +256,13 @@ class ContractorIn(BaseModel):
 
 @app.post("/admin/contractors", dependencies=[Depends(require_admin)])
 def upsert_contractor(body: ContractorIn):
-    if body.gst_scheme not in ("regular", "composition", "unregistered"):
-        raise HTTPException(422, "gst_scheme must be regular | composition | unregistered")
-    if body.upi_vpa and not valid_vpa(body.upi_vpa):
-        raise HTTPException(422, "upi_vpa looks invalid (expected name@bank)")
-    if body.advance_percent is not None and not (0 < body.advance_percent < 100):
-        raise HTTPException(422, "advance_percent must be between 0 and 100")
-    if body.milestones is not None:
-        try:
-            body.milestones = parse_schedule(body.milestones)
-        except ScheduleError as e:
-            raise HTTPException(422, f"milestones: {e}") from None
+    data = check_profile(body, require_gstin=False)
     phone = body.wa_phone.lstrip("+").replace(" ", "")
     with SessionLocal() as db:
         c = db.scalar(select(Contractor).where(Contractor.wa_phone == phone)) or Contractor(wa_phone=phone)
-        for k, v in body.model_dump(exclude={"wa_phone"}).items():
-            setattr(c, k, v)
+        for k, v in data.items():
+            if k != "wa_phone":
+                setattr(c, k, v)
         db.add(c)
         db.commit()
         return {"id": c.id, "wa_phone": c.wa_phone}
@@ -303,3 +297,10 @@ def get_rate_card(phone: str):
              "hsn_sac": r.hsn_sac, "gst_rate": str(r.gst_rate)}
             for r in rows
         ]
+
+
+@app.get("/admin/metrics", dependencies=[Depends(require_admin)])
+def admin_metrics():
+    """Pilot metrics for every contractor (plan §9): time to send, corrections, accept rate, days to advance."""
+    with SessionLocal() as db:
+        return pilot_metrics(db)
