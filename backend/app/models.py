@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
@@ -58,11 +58,15 @@ class Quote(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     contractor_id: Mapped[int] = mapped_column(ForeignKey("contractors.id"), index=True)
+    # quote: a quotation (voice note). invoice: a tax invoice / bill of supply (paper bill, Phase 3)
+    kind: Mapped[str] = mapped_column(String(10), default="quote", server_default="quote")
     # draft -> awaiting_confirm -> confirmed -> sent -> viewed -> accepted ; or cancelled
+    # (invoices stop at sent/viewed; Phase 4 adds paid)
     status: Mapped[str] = mapped_column(String(20), default="draft", index=True)
     number: Mapped[str | None] = mapped_column(String(30), nullable=True)
     customer_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
     customer_phone: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
+    customer_gstin: Mapped[str | None] = mapped_column(String(15), nullable=True)  # printed on tax invoices
     site_address: Mapped[str | None] = mapped_column(Text, nullable=True)
     site_state_code: Mapped[str | None] = mapped_column(String(2), nullable=True)
     transcript: Mapped[str] = mapped_column(Text, default="")
@@ -90,6 +94,22 @@ class PendingMedia(Base):
     storage_key: Mapped[str] = mapped_column(Text)
     mime: Mapped[str] = mapped_column(String(50))
     quote_id: Mapped[int | None] = mapped_column(ForeignKey("quotes.id"), nullable=True)
+    rate_card_draft_id: Mapped[int | None] = mapped_column(ForeignKey("rate_card_drafts.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class RateCardDraft(Base):
+    """Rate-card rows read from photos of the contractor's old quotes/bills, waiting for their ✅."""
+
+    __tablename__ = "rate_card_drafts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    contractor_id: Mapped[int] = mapped_column(ForeignKey("contractors.id"), index=True)
+    status: Mapped[str] = mapped_column(String(20), default="awaiting_confirm")  # | applied | cancelled
+    items: Mapped[list] = mapped_column(JSON, default=list)  # see app.ratecard.rate_card_proposals
+    skipped: Mapped[list] = mapped_column(JSON, default=list)  # descriptions we could not turn into a row
+    # From the paper: True/False if it says so, None = ask the contractor
+    prices_include_gst: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

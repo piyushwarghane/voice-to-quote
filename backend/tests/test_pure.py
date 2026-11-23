@@ -174,3 +174,34 @@ def test_upi_uri_fields_are_encoded():
 ])
 def test_valid_vpa(vpa, ok):
     assert valid_vpa(vpa) is ok
+
+
+# ---------- Phase 3: GST-inclusive prices, GSTIN, document titles ----------
+@pytest.mark.parametrize("price,rate,expected", [
+    ("118", "18", "100.00"), ("1050", "5", "1000.00"), ("100", "18", "84.75"), ("500", "0", "500.00"),
+])
+def test_exclusive_of_gst(price, rate, expected):
+    from app.pipeline.gst import exclusive_of_gst
+
+    assert exclusive_of_gst(D(price), D(rate)) == D(expected)
+
+
+@pytest.mark.parametrize("gstin,ok", [
+    ("27ABCDE1234F1Z5", True), ("27abcde1234f1z5", True), ("27 ABCDE 1234 F1Z5", True),
+    ("27ABCDE1234F1Z", False), ("ABCDE1234F1Z527", False), ("", False), (None, False),
+])
+def test_valid_gstin(gstin, ok):
+    from app.pipeline.bill import valid_gstin
+
+    assert valid_gstin(gstin) is ok
+
+
+@pytest.mark.parametrize("kind,doc_type,title", [
+    ("quote", "tax_invoice", "QUOTATION"), ("quote", "bill_of_supply", "QUOTATION (Bill of Supply)"),
+    ("invoice", "tax_invoice", "TAX INVOICE"), ("invoice", "bill_of_supply", "BILL OF SUPPLY"),
+])
+def test_doc_title(kind, doc_type, title):
+    from app.pdf.render import doc_title, pdf_filename
+
+    assert doc_title(kind, doc_type) == title
+    assert pdf_filename("INV/26-27/0001", "invoice") == "Invoice-INV-26-27-0001.pdf"

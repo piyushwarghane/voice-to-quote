@@ -12,12 +12,10 @@ import signal
 
 from app.config import settings
 from app.conversation import Conversation, Inbound, StatusUpdate
-from app.jobs import Handler, Worker
+from app.jobs import WA_INBOUND, WA_STATUS, Handler, Worker
 
 log = logging.getLogger(__name__)
 
-WA_INBOUND = "wa_inbound"
-WA_STATUS = "wa_status"
 
 
 def build_handlers(conversation: Conversation) -> dict[str, Handler]:

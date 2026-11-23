@@ -1,4 +1,4 @@
-"""Branded quotation PDF (fpdf2, pure Python).
+"""Branded quotation / tax invoice / bill of supply PDF (fpdf2, pure Python).
 
 Fonts are vendored in ./fonts (SIL OFL, see fonts/OFL.txt): Noto Sans for Latin text and the ₹ sign,
 Noto Sans Devanagari as a fallback for Hindi/Marathi names and addresses. Devanagari needs text
@@ -45,13 +45,22 @@ class _PDF(FPDF):
         self.cell(0, 6, _t(self.footer_text), align="C")
 
 
-def pdf_filename(number: str) -> str:
-    return f"Quotation-{number.replace('/', '-')}.pdf"
+def pdf_filename(number: str, kind: str = "quote") -> str:
+    return f"{'Invoice' if kind == 'invoice' else 'Quotation'}-{number.replace('/', '-')}.pdf"
+
+
+def doc_title(kind: str, doc_type: str) -> str:
+    """gst-rules rules 4, 6, 7: a quotation is never a tax invoice; composition/unregistered issue a bill of supply."""
+    if kind == "invoice":
+        return "TAX INVOICE" if doc_type == "tax_invoice" else "BILL OF SUPPLY"
+    return "QUOTATION" if doc_type == "tax_invoice" else "QUOTATION (Bill of Supply)"
 
 
 def render_quote_pdf(contractor: Contractor, quote: Quote, totals: Totals) -> bytes:
+    invoice = quote.kind == "invoice"
+    noun = "Invoice" if invoice else "Quotation"
     pdf = _PDF(format="A4")
-    pdf.footer_text = f"Quotation {quote.number} | Generated on WhatsApp"
+    pdf.footer_text = f"{noun} {quote.number} | Generated on WhatsApp"
     pdf.set_auto_page_break(auto=True, margin=18)
     pdf.add_page()
     w = pdf.epw
@@ -68,7 +77,7 @@ def render_quote_pdf(contractor: Contractor, quote: Quote, totals: Totals) -> by
     pdf.cell(w, 5, _t("   |   ".join(meta)), new_x="LMARGIN", new_y="NEXT")
     pdf.ln(3)
 
-    title = "QUOTATION" if totals.doc_type == "tax_invoice" else "QUOTATION (Bill of Supply)"
+    title = doc_title(quote.kind, totals.doc_type)
     pdf.set_font(FONT, "B", 13)
     pdf.cell(w, 8, title, align="C", new_x="LMARGIN", new_y="NEXT")
 
@@ -76,12 +85,14 @@ def render_quote_pdf(contractor: Contractor, quote: Quote, totals: Totals) -> by
     stamp = quote.updated_at or datetime.now(timezone.utc)
     stamp = stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)  # SQLite returns naive UTC
     date = stamp.astimezone(IST).strftime("%d-%m-%Y")
-    pdf.cell(w / 2, 5, _t(f"To: {quote.customer_name or '-'}"))
-    pdf.cell(w / 2, 5, _t(f"Quote No: {quote.number}"), align="R", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(w / 2, 5, _t(f"{'Bill to' if invoice else 'To'}: {quote.customer_name or '-'}"))
+    pdf.cell(w / 2, 5, _t(f"{'Invoice' if invoice else 'Quote'} No: {quote.number}"), align="R", new_x="LMARGIN", new_y="NEXT")
     pdf.cell(w / 2, 5, _t(f"Site: {quote.site_address or '-'}"))
     pdf.cell(w / 2, 5, f"Date: {date}", align="R", new_x="LMARGIN", new_y="NEXT")
     if quote.customer_phone:
         pdf.cell(w, 5, _t(f"Phone: {quote.customer_phone}"), new_x="LMARGIN", new_y="NEXT")
+    if quote.customer_gstin:  # Rule 46: recipient's GSTIN when registered
+        pdf.cell(w, 5, _t(f"Customer GSTIN: {quote.customer_gstin}"), new_x="LMARGIN", new_y="NEXT")
     # Place of supply with state name + code (Rule 46; required for inter-state supplies)
     pos = quote.site_state_code or contractor.state_code
     if state_name(pos):
@@ -155,18 +166,26 @@ def render_quote_pdf(contractor: Contractor, quote: Quote, totals: Totals) -> by
                        new_x="LMARGIN", new_y="NEXT")
 
     # Terms + payment
-    pdf.ln(4)
-    pdf.set_font(FONT, "B", 9.5)
-    pdf.cell(w, 5, "Terms", new_x="LMARGIN", new_y="NEXT")
-    pdf.set_font(FONT, "", 9)
-    terms = ["Quotation valid for 15 days.", "Measurements are approximate; final bill as per actual work."]
+    if invoice:
+        terms = ["Reverse charge: No."] if totals.doc_type == "tax_invoice" else []  # Rule 46
+    else:
+        terms = ["Quotation valid for 15 days.", "Measurements are approximate; final bill as per actual work."]
     if contractor.upi_vpa:
         terms.append(f"Payments by UPI to: {contractor.upi_vpa}")
+    pdf.ln(4)
+    if terms:
+        pdf.set_font(FONT, "B", 9.5)
+        pdf.cell(w, 5, "Terms", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font(FONT, "", 9)
     for t in terms:
         pdf.multi_cell(w, 5, _t(f"- {t}"), new_x="LMARGIN", new_y="NEXT")
 
     pdf.ln(10)
     pdf.set_font(FONT, "B", 9.5)
     pdf.cell(w, 5, _t(f"For {contractor.business_name}"), align="R", new_x="LMARGIN", new_y="NEXT")
+    if invoice:  # Rules 46/49: signature of the supplier
+        pdf.ln(8)
+        pdf.set_font(FONT, "", 9)
+        pdf.cell(w, 5, "Authorised signatory", align="R", new_x="LMARGIN", new_y="NEXT")
 
     return bytes(pdf.output())

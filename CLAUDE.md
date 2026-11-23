@@ -2,16 +2,17 @@
 
 A WhatsApp-only quoting product for small Indian contractors (interiors, modular kitchen, fabrication, solar, electrical).
 **Flow:** voice note (Hinglish/Marathi) + photos → line items → priced from the contractor's own rate card → read-back for the contractor to confirm → GST PDF → contractor taps send → customer gets a template with Accept + UPI pay link → (next) follow-ups and milestone invoices.
-**Planned feature:** photo of a paper bill or quotation → GST invoice.
+**Also:** photo/PDF of a paper bill → GST invoice; photos of old quotes → rate card (Phase 3).
 **Full plan** (competitors, roadmap, unit economics): `C:\Users\acer\.claude\plans\pasted-content-id-3917-a-small-humming-valley.md`.
 
 ## Status
-- Phase 1 (core quote loop), Phase 2 (customer sending) and hardening are done. 109 tests pass.
+- Phase 1 (core quote loop), Phase 2 (customer sending), hardening and Phase 3 are done. 137 tests pass.
   - Phase 2 covers: send button → `quote_sent` template → Accept/Question → `/pay/{token}` UPI page, delivery statuses, the 24-hour-window fallback, IGST by site state, and the Noto/Devanagari PDF.
   - Hardening covers: DB job queue (`app/jobs.py`), Alembic migrations, S3/R2 storage, Sentry, per-call LLM usage logs, WhatsApp HTTP retries.
+  - Phase 3 covers: photo or PDF of a paper bill → `read_bill` (vision) → `pipeline/bill.py` checks (qty×rate vs amount, line sum vs written total, unclear digits, GST % from paper/rate card/question, inclusive vs exclusive always asked) → invoice draft (`Quote.kind="invoice"`, `INV/{FY}/0001`) → same confirm/send loop with the `invoice_sent` template. Photos of old quotes → `RateCardDraft` → contractor taps save (GST-inclusive rates are split).
 - Not yet verified against the live Claude, Sarvam or WhatsApp services, in Docker, on Postgres (the suite supports `TEST_DATABASE_URL`, see `tests/conftest.py`), or against a real S3/R2 bucket. **Templates have not been submitted to Meta yet** (`scripts/create_templates.py`).
 - Langfuse deferred: the `llm_call` log lines cover cost per quote for now.
-- Next: Phase 3 (paper bill → invoice, rate card from old quotes), Phase 4 (follow-ups and milestones), Phase 5 (Next.js dashboard, Pune pilot).
+- Next: Phase 4 (follow-ups and milestones), Phase 5 (Next.js dashboard, Pune pilot).
 
 ## Commands (run from `backend/`)
 - Tests: `.venv/Scripts/python -m pytest -q` (no network; fakes for WhatsApp, LLM and STT; `moto` for S3)
@@ -30,8 +31,10 @@ A WhatsApp-only quoting product for small Indian contractors (interiors, modular
 | `db.py`, `../migrations/` | Engine, naming convention, `migrate()` = `alembic upgrade head` (run at startup) |
 | `storage.py` | `Storage` Protocol: `LocalStorage` (dev) / `S3Storage` (AWS or R2). Keys `media/{contractor}/…`, `pdfs/{contractor}/…`; DB stores keys, never paths |
 | `observability.py` | Optional Sentry; scrubs request bodies and locals (customer data) before sending |
-| `conversation.py` | State machine for contractor **and** customer. `handle(Inbound)`, `handle_status(StatusUpdate)`. Quote status: `awaiting_confirm → confirmed → sent → viewed → accepted`, or `cancelled`. Contractor button ids: `confirm:` / `cancel:` / `send:` / `keep:{quote_id}`. Customer template payloads: `accept:` / `ask:{public_token}`; only the number the quote was sent to may act. A bare phone or shared contact sets the customer number. `_notify` switches to the `quote_update` template outside the contractor's 24 h window |
-| `pipeline/schemas.py` | Pydantic models that double as Claude output formats (`Extraction`, `ExtractedItem`, `ReplyDecision`) |
+| `conversation.py` | State machine for contractor **and** customer. Photos/PDFs are pending media; `command()` spots whole-message "bill banao" / "rate card banao" (a caption triggers a `bill:go` job delayed 20 s so all pages arrive first). Buttons `bill:go` / `ratecard:go`, `rc_save:` / `rc_incl:` / `rc_cancel:{draft_id}`. `handle(Inbound)`, `handle_status(StatusUpdate)`. Quote status: `awaiting_confirm → confirmed → sent → viewed → accepted`, or `cancelled`. Contractor button ids: `confirm:` / `cancel:` / `send:` / `keep:{quote_id}`. Customer template payloads: `accept:` / `ask:{public_token}`; only the number the quote was sent to may act. A bare phone or shared contact sets the customer number. `_notify` switches to the `quote_update` template outside the contractor's 24 h window |
+| `pipeline/schemas.py` | Pydantic models that double as Claude output formats (`Extraction`, `ExtractedItem`, `ReplyDecision`, `PaperBill`, `BillLine`, `BillReplyDecision`) |
+| `pipeline/bill.py` | Paper bill → invoice lines + questions (arithmetic checks, GST %, inclusive split), GSTIN check, recipient-field questions |
+| `ratecard.py` | CSV import, and `rate_card_proposals` (old quotes → rows merged with the existing card) |
 | `pipeline/llm.py` | `ClaudeLLM` using `AsyncAnthropic().beta.messages.parse(output_format=...)` (the SDK helper maps this to `output_config.format`; correct as is). Logs one `llm_call` line per call (tokens, served-by model, latency, request id) |
 | `pipeline/units.py` | Units and quantity maths |
 | `pipeline/match.py` | rapidfuzz matching to the rate card |
@@ -41,7 +44,7 @@ A WhatsApp-only quoting product for small Indian contractors (interiors, modular
 | `pipeline/stt.py` | Sarvam speech-to-text with ffmpeg chunking |
 | `readback.py`, `pdf/render.py` | WhatsApp read-back text; fpdf2 quotation PDF (vendored Noto fonts in `pdf/fonts/`, HarfBuzz shaping via `uharfbuzz`) |
 | `whatsapp/client.py` | `Messenger` Protocol + `WhatsAppCloud` (text, buttons with optional PDF header, document, `upload_media`, `send_template` → wamid). Files are `Doc(bytes, filename)`. Retries 429/5xx/network per request |
-| `whatsapp/templates.py` | Template definitions (submitted by `scripts/create_templates.py`) **and** their send-time components, kept in one file so the order of variables and buttons can't drift |
+| `whatsapp/templates.py` | `quote_sent`, `quote_update`, `invoice_sent` (+ Phase 4 reminders). Template definitions (submitted by `scripts/create_templates.py`) **and** their send-time components, kept in one file so the order of variables and buttons can't drift |
 | `payments/upi.py` | VPA check, advance amount, `upi://pay` URI, QR SVG (segno). Served by `GET /pay/{token}`; the PDF is at `GET /q/{token}.pdf` |
 | `pipeline/states.py`, `pipeline/phone.py` | GST state codes from a state name (place of supply); Indian mobile → E.164 digits |
 

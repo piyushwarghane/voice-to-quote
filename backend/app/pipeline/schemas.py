@@ -54,3 +54,47 @@ class ReplyDecision(BaseModel):
         description="When intent is 'edit': the FULL updated extraction with the change applied. Otherwise null."
     )
     reply_text: str | None = Field(description="Short Hinglish reply when intent is 'other', else null")
+
+
+# ---------- Phase 3: paper bill / old quotation (photo or PDF) ----------
+class BillLine(BaseModel):
+    description: str = Field(description="Item / work description as written (translate to short English if not English)")
+    hsn_sac: str | None = Field(description="HSN or SAC code if printed on this line, else null")
+    quantity: float | None = Field(description="Quantity as written, else null")
+    unit: str | None = Field(description="Unit as written: sqft, rft, nos, kg, kw, lumpsum, ... ; null if none")
+    rate: float | None = Field(description="Rate per unit as written, else null. Never compute it yourself")
+    amount: float | None = Field(description="Line amount as written, else null. Never compute it yourself")
+    gst_rate: float | None = Field(
+        description="GST % for this line if printed on the bill or said by the contractor, else null"
+    )
+    unclear: bool = Field(description="True if any number on this line was hard to read (smudged, handwriting)")
+
+
+class PaperBill(BaseModel):
+    customer_name: str | None = Field(description="Buyer / party name as written")
+    customer_phone: str | None = Field(description="Buyer phone, digits only, if written")
+    customer_gstin: str | None = Field(description="Buyer's GSTIN if written (15 characters), else null")
+    site_address: str | None = Field(description="Buyer / site address as written")
+    site_state: str | None = Field(description="Indian state of the buyer / site if written or obvious, else null")
+    bill_date: str | None = Field(description="Date written on the paper, as written")
+    lines: list[BillLine]
+    written_items_total: float | None = Field(
+        description="Total of the item amounts BEFORE any tax, as written on the paper (if the paper shows "
+        "no tax, its total). Null if not written. Never add it up yourself"
+    )
+    prices_include_gst: bool | None = Field(
+        description="True if the paper says the rates include GST/tax, False if GST is shown or said to be "
+        "extra/separate, null if the paper does not say"
+    )
+    ambiguities: list[str] = Field(description="Short Hinglish questions about anything unreadable or unclear")
+
+
+class BillReplyDecision(BaseModel):
+    intent: Literal["confirm", "cancel", "edit", "new_quote", "other"] = Field(
+        description="confirm = invoice is correct; cancel = drop it; edit = change/answer something in this "
+        "invoice; new_quote = this message describes a different, new job; other = unrelated"
+    )
+    updated: PaperBill | None = Field(
+        description="When intent is 'edit': the FULL updated bill with the change applied. Otherwise null."
+    )
+    reply_text: str | None = Field(description="Short Hinglish reply when intent is 'other', else null")

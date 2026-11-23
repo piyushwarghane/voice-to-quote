@@ -101,3 +101,10 @@ def financial_year(dt) -> str:
         dt = dt.astimezone(IST)
     start = dt.year if dt.month >= 4 else dt.year - 1
     return f"{start % 100:02d}-{(start + 1) % 100:02d}"
+
+
+def exclusive_of_gst(price: Decimal, rate: Decimal) -> Decimal:
+    """Taxable value of a GST-inclusive price: price × 100 / (100 + rate), to paise.
+    gst-rules rule 10. Only call it after the contractor said the prices include GST."""
+    price, rate = Decimal(str(price)), Decimal(str(rate))
+    return _q(price * 100 / (100 + rate))

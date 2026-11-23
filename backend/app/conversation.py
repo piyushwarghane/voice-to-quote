@@ -1,7 +1,10 @@
 """Conversation state machine. Two kinds of people message us:
 
 Contractor (registered number):
-    photo(s)  -> stored as pending media
+    photo(s) / PDF -> stored as pending media; a menu offers "Bill banao" / "Rate card banao"
+    "bill banao" (caption, text or button) -> paper bill read by vision -> invoice draft read-back
+        (same confirm / edit / send loop as a quote; numbered INV/{FY}/0001)
+    "rate card banao" -> rates read from old quotes -> rate-card draft -> contractor taps save
     voice/text (no open draft) -> extract -> price -> read-back   [quote: awaiting_confirm]
     reply (open draft) -> confirm | edit (re-price, read-back again) | cancel | new quote
     confirm (no open questions) -> number + PDF to the contractor      [quote: confirmed]
@@ -21,7 +24,7 @@ import re
 import secrets
 import tempfile
 import uuid
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Awaitable, Callable
@@ -31,17 +34,20 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db import SessionLocal
-from app.models import Contractor, OutboundMessage, PendingMedia, Quote
+from app.jobs import WA_INBOUND, enqueue
+from app.models import Contractor, Job, OutboundMessage, PendingMedia, Quote, RateCardDraft, RateItem
 from app.payments.upi import payable_amount, valid_vpa
 from app.pdf.render import pdf_filename, render_quote_pdf
+from app.pipeline.bill import clean_gstin, invoice_field_questions, price_bill, valid_gstin
 from app.pipeline.gst import compute_totals, financial_year
 from app.pipeline.llm import LLM
 from app.pipeline.phone import looks_like_phone_only, normalize_in_phone
 from app.pipeline.pricing import price_extraction
-from app.pipeline.schemas import Extraction
+from app.pipeline.schemas import Extraction, PaperBill
 from app.pipeline.states import state_code, state_name
 from app.pipeline.words import inr
-from app.readback import build_readback, lines_summary
+from app.ratecard import proposal_values, rate_card_proposals
+from app.readback import build_readback, lines_summary, rate_card_readback
 from app.whatsapp import templates as tpl
 from app.storage import Storage, get_storage
 from app.whatsapp.client import Doc, Messenger
@@ -49,8 +55,19 @@ from app.whatsapp.client import Doc, Messenger
 log = logging.getLogger(__name__)
 
 NEW_QUOTE_RE = re.compile(r"^\s*(naya|new|nava|navin)\s+quote\b", re.I)
+# Whole-message commands only, so a voice note that merely mentions a "bill" still makes a quote.
+_DO = r"(\s+(banao|bana\s*do|banado|bana\s*de|banva|banav[ao]|chahiye|karo|update\s*karo))?\s*[.!]?\s*$"
+BILL_RE = re.compile(r"^\s*((isk[oa]|iska|ye|yeh|is)\s+(ka\s+)?)?(bill|invoice|gst\s+bill)" + _DO, re.I)
+RATECARD_RE = re.compile(r"^\s*((inse|inka|isse|in\s+se)\s+)?(mera\s+)?rate\s*card" + _DO, re.I)
+BATCH_WAIT = timedelta(seconds=20)  # after "bill banao" on a photo, wait for the other pages of the same bill
+MAX_PAGES = 10
+NOTE_BILL = ("These pages are ONE paper bill or quotation that the contractor wants turned into a GST invoice "
+             "for their customer. Read every item row.")
+NOTE_RATECARD = ("These are photos of the contractor's own OLD quotations or bills, possibly several different "
+                 "documents. We only need the item rates to build their rate card: read every item row from every "
+                 "document. Customer fields may be null.")
 EXT = {"audio/ogg": ".ogg", "audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/aac": ".aac",
-       "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
+       "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "application/pdf": ".pdf"}
 CSW = timedelta(hours=23, minutes=30)  # WhatsApp's window is 24 h; keep a margin for clock skew/queueing
 CUSTOMER_RELAY_DAYS = 30  # customer messages are relayed to the contractor this long after a quote was sent
 STATUS_RANK = {"accepted": 0, "sent": 1, "delivered": 2, "read": 3}
@@ -88,6 +105,21 @@ def _now() -> datetime:
 
 def _rupees(amount) -> str:
     return inr(amount).removesuffix(".00")
+
+
+def _noun(quote: Quote) -> str:
+    return "Invoice" if quote.kind == "invoice" else "Quote"
+
+
+def command(text: str | None) -> str | None:
+    """'bill' / 'ratecard' when the whole message (or photo caption) asks for one, else None."""
+    if not text:
+        return None
+    if BILL_RE.match(text):
+        return "bill"
+    if RATECARD_RE.match(text):
+        return "ratecard"
+    return None
 
 
 class Conversation:
@@ -158,14 +190,16 @@ class Conversation:
             if STATUS_RANK.get(st.status, -1) <= STATUS_RANK.get(om.status, -1):
                 return  # statuses can arrive out of order; only move forward
             om.status = st.status
-            if st.status == "read" and quote and quote.status == "sent" and om.template == tpl.QUOTE_SENT:
+            if st.status == "read" and quote and quote.status == "sent" and om.template in (tpl.QUOTE_SENT, tpl.INVOICE_SENT):
                 quote.status, quote.viewed_at = "viewed", _now()
             db.commit()
 
     # ---------- contractor ----------
     async def _dispatch(self, db: Session, c: Contractor, msg: Inbound) -> None:
-        if msg.kind == "image":
+        if msg.kind == "image" or (msg.kind == "document" and _page_mime(msg.mime)):
             await self._on_image(db, c, msg)
+        elif msg.kind == "document":
+            await self.wa.send_text(c.wa_phone, "📎 Sirf PDF ya photo padh sakta hoon.")
         elif msg.kind == "button":
             await self._on_button(db, c, msg.button_id or "")
         elif msg.kind == "contact":
@@ -191,11 +225,33 @@ class Conversation:
         key, _, mime = await self._save_media(c, msg.media_id, msg.mime)
         already = self._pending_media(db, c)
         db.add(PendingMedia(contractor_id=c.id, storage_key=key, mime=mime or "image/jpeg"))
+        action = command(msg.text)
+        if action:
+            # Pages of one bill arrive as separate messages (often with the caption on the first one):
+            # start reading a little later, through the job queue, so the remaining pages are included.
+            if self._go_queued(db, c):
+                db.commit()
+                return
+            go = Inbound(f"{msg.wa_message_id}:go", c.wa_phone, "button", button_id=f"{action}:go")
+            enqueue(db, WA_INBOUND, asdict(go), key=c.wa_phone, run_at=_now() + BATCH_WAIT)
+            db.commit()
+            await self.wa.send_text(c.wa_phone, "📄 Mil gaya. Aur pages/photos hain to abhi bhej dijiye, "
+                                                f"{BATCH_WAIT.seconds} sec mein padhna shuru karta hoon.")
+            return
         db.commit()
         if not already:
-            await self.wa.send_text(c.wa_phone, "📷 Photo mil gayi. Ab site ka voice note bhejiye.")
+            await self.wa.send_buttons(
+                c.wa_phone,
+                "📷 Mil gaya.\n🎙️ Site ki photo hai? Ab voice note bhejiye.\n"
+                "📄 Kaagaz ka bill/quotation hai? *Bill banao* dabaiye.\n"
+                "📒 Purane quotes se rate card banana hai? *Rate card* dabaiye.",
+                [("bill:go", "📄 Bill banao"), ("ratecard:go", "📒 Rate card banao")],
+            )
 
     async def _on_text(self, db: Session, c: Contractor, text: str) -> None:
+        if action := command(text):
+            await (self._new_bill if action == "bill" else self._new_rate_card)(db, c)
+            return
         open_quote = self._open_quote(db, c)
         if open_quote is None and (phone := looks_like_phone_only(text)):
             await self._on_phone(db, c, phone)
@@ -239,27 +295,42 @@ class Conversation:
         await self._reprice_and_readback(db, c, quote, extraction)
 
     async def _on_reply(self, db: Session, c: Contractor, quote: Quote, text: str) -> None:
-        decision = await self.llm.interpret_reply(quote.extraction, lines_summary(quote.lines), quote.questions, text)
+        invoice = quote.kind == "invoice"
+        interpret = self.llm.interpret_bill_reply if invoice else self.llm.interpret_reply
+        decision = await interpret(quote.extraction, lines_summary(quote.lines), quote.questions, text)
         if decision.intent == "confirm":
             await self._confirm(db, c, quote)
         elif decision.intent == "cancel":
             quote.status = "cancelled"
             db.commit()
-            await self.wa.send_text(c.wa_phone, "❌ Quote cancel kar diya.")
+            await self.wa.send_text(c.wa_phone, f"❌ {_noun(quote)} cancel kar diya.")
         elif decision.intent == "edit" and decision.updated is not None:
             quote.transcript = f"{quote.transcript}\n[correction] {text}"
-            await self._reprice_and_readback(db, c, quote, decision.updated)
+            if invoice:
+                await self._reprice_bill_and_readback(db, c, quote, decision.updated)
+            else:
+                await self._reprice_and_readback(db, c, quote, decision.updated)
         elif decision.intent == "new_quote":
             quote.status = "cancelled"
             db.commit()
             await self._new_quote(db, c, text)
         else:
             await self.wa.send_text(
-                c.wa_phone, decision.reply_text or "Samjha nahi. Quote sahi hai to 'haan' likhiye, ya badlaav batayein."
+                c.wa_phone, decision.reply_text
+                or f"Samjha nahi. {_noun(quote)} sahi hai to 'haan' likhiye, ya badlaav batayein."
             )
 
     async def _on_button(self, db: Session, c: Contractor, button_id: str) -> None:
         action, _, qid = button_id.partition(":")
+        if action == "bill":
+            await self._new_bill(db, c)
+            return
+        if action == "ratecard":
+            await self._new_rate_card(db, c)
+            return
+        if action in ("rc_save", "rc_incl", "rc_cancel"):
+            await self._on_rate_card_button(db, c, action, qid)
+            return
         quote = db.get(Quote, int(qid)) if qid.isdigit() else None
         if quote is None or quote.contractor_id != c.id:
             await self.wa.send_text(c.wa_phone, "Yeh quote ab active nahi hai.")
@@ -272,12 +343,12 @@ class Conversation:
             else:
                 quote.status = "cancelled"
                 db.commit()
-                await self.wa.send_text(c.wa_phone, "❌ Quote cancel kar diya.")
+                await self.wa.send_text(c.wa_phone, f"❌ {_noun(quote)} cancel kar diya.")
         elif action == "send":
             if quote.status == "confirmed":
                 await self._send_to_customer(db, c, quote)
             elif quote.status in ("sent", "viewed", "accepted"):
-                await self.wa.send_text(c.wa_phone, f"Quote {quote.number} pehle hi customer ko bhej diya gaya hai.")
+                await self.wa.send_text(c.wa_phone, f"{_noun(quote)} {quote.number} pehle hi customer ko bhej diya gaya hai.")
             else:
                 await self.wa.send_text(c.wa_phone, "Yeh quote ab active nahi hai.")
         elif action == "keep":
@@ -288,7 +359,8 @@ class Conversation:
         action, _, token = (msg.button_id or "").partition(":")
         quote = db.scalar(select(Quote).where(Quote.public_token == token)) if token else None
         # Only the number the quote was sent to may act on it.
-        if quote is None or quote.customer_phone != msg.from_phone or quote.status == "cancelled":
+        if (quote is None or quote.customer_phone != msg.from_phone or quote.status == "cancelled"
+                or (quote.kind == "invoice" and action == tpl.ACCEPT)):
             await self.wa.send_text(msg.from_phone, "Yeh quote ab active nahi hai.")
             return
         c = db.get(Contractor, quote.contractor_id)
@@ -357,12 +429,133 @@ class Conversation:
 
         totals = compute_totals(lines, c.state_code, quote.site_state_code, c.gst_scheme)
         body = build_readback(quote.customer_name, lines, questions, totals, state_name(quote.site_state_code))
-        if questions:
+        await self._send_readback(c, quote, body)
+
+    async def _send_readback(self, c: Contractor, quote: Quote, body: str) -> None:
+        """Open questions: plain text (nothing to confirm yet). Otherwise ✅ / ❌ buttons."""
+        if quote.questions:
             await self.wa.send_text(c.wa_phone, body)
         else:
             await self.wa.send_buttons(
                 c.wa_phone, body, [(f"confirm:{quote.id}", "✅ Sahi hai"), (f"cancel:{quote.id}", "❌ Cancel")]
             )
+
+    # ---------- Phase 3: paper bill -> invoice ----------
+    async def _new_bill(self, db: Session, c: Contractor) -> None:
+        media = self._pending_media(db, c)
+        if not media:
+            await self.wa.send_text(c.wa_phone, "📄 Pehle bill ki photo ya PDF bhejiye, phir 'bill banao' likhiye.")
+            return
+        await self.wa.send_text(c.wa_phone, "⏳ Bill padh raha hoon...")
+        files = [(await self.storage.get(m.storage_key), m.mime) for m in media]
+        bill = await self.llm.read_bill(files, NOTE_BILL)
+        if not bill.lines:
+            await self.wa.send_text(c.wa_phone, "📄 Is photo mein bill ke items nahi mile. Saaf photo dobara bhejiye.")
+            return
+        if (open_quote := self._open_quote(db, c)) is not None:
+            open_quote.status = "cancelled"
+        quote = Quote(contractor_id=c.id, kind="invoice", status="awaiting_confirm", transcript="[paper bill]")
+        db.add(quote)
+        db.flush()
+        for m in media:
+            m.quote_id = quote.id
+        await self._reprice_bill_and_readback(db, c, quote, bill)
+
+    async def _reprice_bill_and_readback(self, db: Session, c: Contractor, quote: Quote, bill: PaperBill) -> None:
+        lines, questions = price_bill(bill, list(c.rate_items), settings.match_threshold, c.gst_scheme)
+        site_code = state_code(bill.site_state)
+        if bill.site_state and site_code is None:
+            questions.append(f"Site ka state '{bill.site_state}' samajh nahi aaya. Kaunse state mein hai?")
+        gstin = clean_gstin(bill.customer_gstin)
+        quote.extraction = bill.model_dump()
+        quote.lines = lines
+        quote.customer_name = bill.customer_name
+        quote.customer_phone = normalize_in_phone(bill.customer_phone) or quote.customer_phone
+        quote.customer_gstin = gstin if valid_gstin(gstin) else None
+        quote.site_address = bill.site_address
+        quote.site_state_code = site_code
+        totals = compute_totals(lines, c.state_code, site_code, c.gst_scheme)
+        questions += invoice_field_questions(quote.customer_name, gstin, quote.site_address, totals.grand_total,
+                                             c.gst_scheme)
+        quote.questions = questions
+        db.commit()
+
+        notes = []
+        if c.gst_scheme == "regular" and bill.prices_include_gst:
+            notes.append("Bill ke rate GST ke saath the; GST alag karke dikhaya hai.")
+        if quote.customer_gstin:
+            notes.append(f"Customer GSTIN: {quote.customer_gstin}")
+        body = build_readback(quote.customer_name, lines, questions, totals, state_name(site_code),
+                              title="🧾 *Invoice draft*", notes=notes)
+        await self._send_readback(c, quote, body)
+
+    # ---------- Phase 3: rate card from old quotes ----------
+    async def _new_rate_card(self, db: Session, c: Contractor) -> None:
+        media = self._pending_media(db, c)
+        if not media:
+            await self.wa.send_text(c.wa_phone, "📒 Pehle purane quotes/bills ki photos bhejiye, phir 'rate card banao' "
+                                                "likhiye.")
+            return
+        await self.wa.send_text(c.wa_phone, f"⏳ {len(media)} photo se rates padh raha hoon...")
+        files = [(await self.storage.get(m.storage_key), m.mime) for m in media]
+        bill = await self.llm.read_bill(files, NOTE_RATECARD)
+        proposals, skipped = rate_card_proposals(bill, list(c.rate_items), settings.match_threshold)
+        if not proposals:
+            await self.wa.send_text(c.wa_phone, "📒 In photos se koi rate nahi mila. Har item ka rate aur unit "
+                                                "(sqft, rft, nos...) dikhna chahiye.")
+            return
+        for old in db.scalars(select(RateCardDraft).where(RateCardDraft.contractor_id == c.id,
+                                                          RateCardDraft.status == "awaiting_confirm")):
+            old.status = "cancelled"
+        # Rate-card rates are before GST. Composition/unregistered contractors charge no GST, so their
+        # paper rates are taken as is; for regular ones we never assume (gst-rules rule 10).
+        inclusive = bill.prices_include_gst if c.gst_scheme == "regular" else False
+        draft = RateCardDraft(contractor_id=c.id, items=proposals, skipped=skipped, prices_include_gst=inclusive)
+        db.add(draft)
+        db.flush()
+        for m in media:
+            m.rate_card_draft_id = draft.id
+        db.commit()
+
+        body = rate_card_readback(proposals, skipped, ask_gst=inclusive is None)
+        if inclusive is None:
+            buttons = [(f"rc_save:{draft.id}", "✅ GST alag se"), (f"rc_incl:{draft.id}", "✅ GST included"),
+                       (f"rc_cancel:{draft.id}", "❌ Cancel")]
+        else:
+            buttons = [(f"rc_save:{draft.id}", "✅ Save karo"), (f"rc_cancel:{draft.id}", "❌ Cancel")]
+        await self.wa.send_buttons(c.wa_phone, body, buttons)
+
+    async def _on_rate_card_button(self, db: Session, c: Contractor, action: str, ref: str) -> None:
+        draft = db.get(RateCardDraft, int(ref)) if ref.isdigit() else None
+        if draft is None or draft.contractor_id != c.id or draft.status != "awaiting_confirm":
+            await self.wa.send_text(c.wa_phone, "Yeh rate card draft ab active nahi hai.")
+            return
+        if action == "rc_cancel":
+            draft.status = "cancelled"
+            db.commit()
+            await self.wa.send_text(c.wa_phone, "❌ Rate card draft cancel kar diya.")
+            return
+        inclusive = draft.prices_include_gst if draft.prices_include_gst is not None else action == "rc_incl"
+        rows = {r.id: r for r in c.rate_items}
+        added = updated = 0
+        for p in draft.items:
+            rate, gst = proposal_values(p, inclusive)
+            row = rows.get(p.get("existing_id"))
+            if row is not None:
+                row.rate = rate
+                if p.get("gst_rate") is not None:
+                    row.gst_rate = gst
+                if p.get("hsn_sac"):
+                    row.hsn_sac = p["hsn_sac"][:10]
+                updated += 1
+            else:
+                c.rate_items.append(RateItem(contractor_id=c.id, name=p["name"][:200], uom=p["uom"], rate=rate,
+                                             hsn_sac=(p.get("hsn_sac") or "")[:10], gst_rate=gst))
+                added += 1
+        draft.status = "applied"
+        db.commit()
+        await self.wa.send_text(c.wa_phone, f"✅ Rate card save ho gaya: {added} naye, {updated} update. "
+                                            "Ab site ka voice note bhejiye, quote isi rate se banega.")
 
     async def _confirm(self, db: Session, c: Contractor, quote: Quote) -> None:
         if quote.questions:
@@ -370,11 +563,12 @@ class Conversation:
             await self.wa.send_text(c.wa_phone, f"Pehle in sawalon ka jawab dijiye:\n{qs}")
             return
         if not any(ln.get("amount") is not None for ln in quote.lines):
-            await self.wa.send_text(c.wa_phone, "Quote mein koi priced item nahi hai.")
+            await self.wa.send_text(c.wa_phone, f"{_noun(quote)} mein koi priced item nahi hai.")
             return
 
         fy = financial_year(_now())
-        prefix = f"Q/{fy}/"
+        # Separate series for quotes and invoices (gst-rules rule 5); both fit Rule 46's 16 characters.
+        prefix = f"{'INV' if quote.kind == 'invoice' else 'Q'}/{fy}/"
         seq = db.scalar(
             select(func.count()).select_from(Quote).where(Quote.contractor_id == c.id, Quote.number.like(f"{prefix}%"))
         )
@@ -392,17 +586,18 @@ class Conversation:
         else:
             await self.wa.send_document(
                 c.wa_phone, doc,
-                caption=f"✅ Quote {quote.number} taiyaar. Customer ko seedha bhejne ke liye unka WhatsApp number "
+                caption=f"✅ {_noun(quote)} {quote.number} taiyaar. Customer ko seedha bhejne ke liye unka WhatsApp number "
                         "bhejiye (ya contact share kijiye). Ya yeh PDF khud forward kar dijiye.",
             )
 
     async def _offer_send(self, c: Contractor, quote: Quote, phone: str, document: Doc | None = None) -> None:
         """The explicit ✅ gate: nothing goes to the customer until the contractor taps send."""
-        head = f"✅ Quote {quote.number} taiyaar (₹{_rupees(quote.grand_total)}).\n" if document else ""
+        head = f"✅ {_noun(quote)} {quote.number} taiyaar (₹{_rupees(quote.grand_total)}).\n" if document else ""
         who = quote.customer_name or "Customer"
+        gets = "invoice PDF aur UPI payment link" if quote.kind == "invoice" else "Accept button aur UPI payment link"
         await self.wa.send_buttons(
             c.wa_phone,
-            f"{head}{who} (+{phone}) ko WhatsApp par bhejun? Unhe Accept button aur UPI payment link milega.",
+            f"{head}{who} (+{phone}) ko WhatsApp par bhejun? Unhe {gets} milega.",
             [(f"send:{quote.id}", "📤 Customer ko bhejo"), (f"keep:{quote.id}", "Main khud bhejunga")],
             document=document,
         )
@@ -415,26 +610,30 @@ class Conversation:
         try:
             doc = await self._load_pdf(c, quote)
             media_id = await self.wa.upload_media(doc)
-            wamid = await self.wa.send_template(
-                phone, tpl.QUOTE_SENT, settings.wa_template_lang,
-                tpl.quote_sent_components(
-                    media_id, doc.filename,
-                    quote.customer_name or "Sir/Madam", c.business_name, quote.number,
-                    _rupees(quote.grand_total), quote.public_token,
-                ),
-            )
+            customer, total = quote.customer_name or "Sir/Madam", _rupees(quote.grand_total)
+            if quote.kind == "invoice":
+                template = tpl.INVOICE_SENT
+                detail = "tax invoice" if c.gst_scheme == "regular" else "bill of supply"
+                components = tpl.invoice_sent_components(media_id, doc.filename, customer, c.business_name,
+                                                         quote.number, total, detail, quote.public_token)
+            else:
+                template = tpl.QUOTE_SENT
+                components = tpl.quote_sent_components(media_id, doc.filename, customer, c.business_name,
+                                                       quote.number, total, quote.public_token)
+            wamid = await self.wa.send_template(phone, template, settings.wa_template_lang, components)
         except Exception:
-            log.exception("quote_sent template failed for quote %s", quote.id)
+            log.exception("customer template failed for quote %s", quote.id)
             db.rollback()
             await self.wa.send_text(c.wa_phone, "⚠️ Customer ko bhej nahi paaya. Abhi PDF khud forward kar dijiye.")
             return
         db.add(OutboundMessage(wa_message_id=wamid or f"local-{uuid.uuid4().hex}", quote_id=quote.id,
-                               to_phone=phone, template=tpl.QUOTE_SENT))
+                               to_phone=phone, template=template))
         quote.customer_phone = phone
         quote.status, quote.sent_at = "sent", _now()
         db.commit()
-        await self.wa.send_text(c.wa_phone, f"📤 Quote {quote.number} {quote.customer_name or 'customer'} ko bhej diya. "
-                                            "Accept hote hi bataunga.")
+        after = "Payment link bhi saath gaya hai." if quote.kind == "invoice" else "Accept hote hi bataunga."
+        await self.wa.send_text(c.wa_phone, f"📤 {_noun(quote)} {quote.number} {quote.customer_name or 'customer'} "
+                                            f"ko bhej diya. {after}")
 
     async def _notify(self, c: Contractor, quote: Quote, text: str, short: str) -> None:
         """Message the contractor: free-form inside their 24 h window, else the quote_update template."""
@@ -463,9 +662,17 @@ class Conversation:
     def _pending_media(self, db: Session, c: Contractor) -> list[PendingMedia]:
         cutoff = _now() - timedelta(minutes=settings.pending_media_minutes)
         rows = db.scalars(
-            select(PendingMedia).where(PendingMedia.contractor_id == c.id, PendingMedia.quote_id.is_(None))
+            select(PendingMedia)
+            .where(PendingMedia.contractor_id == c.id, PendingMedia.quote_id.is_(None),
+                   PendingMedia.rate_card_draft_id.is_(None))
+            .order_by(PendingMedia.id)
         ).all()
-        return [m for m in rows if _aware(m.created_at) >= cutoff][:5]
+        return [m for m in rows if _aware(m.created_at) >= cutoff][:MAX_PAGES]
+
+    def _go_queued(self, db: Session, c: Contractor) -> bool:
+        """Is a delayed "bill:go" / "ratecard:go" already waiting for this contractor?"""
+        jobs = db.scalars(select(Job).where(Job.kind == WA_INBOUND, Job.key == c.wa_phone, Job.status == "queued"))
+        return any(str((j.payload or {}).get("button_id", "")).endswith(":go") for j in jobs)
 
     async def _save_media(self, c: Contractor, media_id: str | None, mime: str | None) -> tuple[str, bytes, str]:
         """Download from WhatsApp (its URLs expire within minutes) and keep a durable copy.
@@ -486,7 +693,7 @@ class Conversation:
             return await self.transcribe(path)
 
     async def _store_pdf(self, c: Contractor, quote: Quote, totals) -> Doc:
-        doc = Doc(render_quote_pdf(c, quote, totals), pdf_filename(quote.number))
+        doc = Doc(render_quote_pdf(c, quote, totals), pdf_filename(quote.number, quote.kind))
         quote.pdf_key = f"pdfs/{c.id}/{doc.filename}"
         await self.storage.put(quote.pdf_key, doc.data, doc.mime)
         return doc
@@ -494,8 +701,14 @@ class Conversation:
     async def _load_pdf(self, c: Contractor, quote: Quote) -> Doc:
         if quote.pdf_key:
             try:
-                return Doc(await self.storage.get(quote.pdf_key), pdf_filename(quote.number))
+                return Doc(await self.storage.get(quote.pdf_key), pdf_filename(quote.number, quote.kind))
             except FileNotFoundError:
                 log.warning("PDF %s missing from storage; re-rendering", quote.pdf_key)
         totals = compute_totals(quote.lines, c.state_code, quote.site_state_code, c.gst_scheme)
         return await self._store_pdf(c, quote, totals)
+
+
+def _page_mime(mime: str | None) -> bool:
+    """A document we can read as a bill page: a PDF or an image sent as a file."""
+    m = (mime or "").split(";")[0].strip().lower()
+    return m == "application/pdf" or m.startswith("image/")

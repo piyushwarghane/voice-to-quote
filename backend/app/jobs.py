@@ -31,6 +31,10 @@ log = logging.getLogger(__name__)
 
 Handler = Callable[[dict], Awaitable[None]]
 
+# Job kinds (handlers live in app.worker)
+WA_INBOUND = "wa_inbound"
+WA_STATUS = "wa_status"
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)

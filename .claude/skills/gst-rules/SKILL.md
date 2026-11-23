@@ -13,7 +13,9 @@ description: Indian GST rules this product encodes for contractor quotes, tax in
 - `composition` or `unregistered` → **bill of supply**: no tax is charged and a declaration line is printed.
 - Inter-state = `site_state_code` is set and differs from `contractor.state_code`. Default is intra-state.
 - Tax is computed per rate slab on the taxable total, rounded to paise half-up. The grand total is rounded to the rupee with a visible round-off line.
-- Financial year runs April to March. Number format is `Q/{yy-yy}/{0001}`.
+- Financial year runs April to March. Quotes are `Q/{yy-yy}/{0001}`; invoices (paper bill → invoice) are a separate series `INV/{yy-yy}/{0001}` (rule 5).
+- Inclusive prices: `exclusive_of_gst()` (rule 10), used only after the paper or the contractor says the prices include GST (`pipeline/bill.py`, `ratecard.py`).
+- Invoice PDF: titled TAX INVOICE / BILL OF SUPPLY, prints the customer GSTIN when given, "Reverse charge: No." and a signatory line. Missing buyer name, an invalid GSTIN, or no address above ₹50,000 for an unregistered buyer become questions (rule 6).
 
 ## Rules
 1. **Place of supply** for works on immovable property (fit-out, kitchen installation, fabrication fixed to a building, rooftop solar) is the **location of the property** (IGST Act s.12(3)). So a Pune contractor working in Goa charges IGST. **[CA]**

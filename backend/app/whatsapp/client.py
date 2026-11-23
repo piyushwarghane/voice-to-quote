@@ -96,7 +96,7 @@ class WhatsAppCloud:
     ) -> None:
         if len(body) > MAX_BODY:
             await self.send_text(to, body)
-            body = "Upar wala quote sahi hai?"
+            body = "Upar wala draft sahi hai?"
         interactive: dict = {
             "type": "button",
             "body": {"text": body},

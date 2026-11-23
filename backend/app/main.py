@@ -99,6 +99,10 @@ def parse_messages(payload: dict) -> list[Inbound]:
                 elif t == "image":
                     i = m["image"]
                     out.append(Inbound(kind="image", media_id=i.get("id"), mime=i.get("mime_type"), text=i.get("caption"), **base))
+                elif t == "document":  # paper bills often arrive as PDFs
+                    d = m["document"]
+                    out.append(Inbound(kind="document", media_id=d.get("id"), mime=d.get("mime_type"),
+                                       text=d.get("caption"), **base))
                 elif t == "interactive" and m["interactive"].get("type") == "button_reply":
                     out.append(Inbound(kind="button", button_id=m["interactive"]["button_reply"]["id"], **base))
                 elif t == "button":
@@ -178,10 +182,10 @@ a.btn{{display:block;background:#0b7a47;color:#fff;text-decoration:none;padding:
 font-weight:600;margin:18px 0 8px}} .qr svg{{width:220px;height:220px}}
 code{{background:#eef1f5;padding:2px 6px;border-radius:4px}}
 </style></head><body><main><div class="card">
-<h1>{biz}</h1><div class="muted">Quotation {number}</div>
+<h1>{biz}</h1><div class="muted">{noun} {number}</div>
 <div class="amt">₹{amount}</div><div class="muted">{label}</div>
 {pay}
-<p class="muted"><a href="{pdf}">Download quotation PDF</a></p>
+<p class="muted"><a href="{pdf}">Download {noun_lower} PDF</a></p>
 </div></main></body></html>"""
 
 
@@ -189,18 +193,21 @@ code{{background:#eef1f5;padding:2px 6px;border-radius:4px}}
 def pay_page(token: str):
     with SessionLocal() as db:
         q, c = _quote_by_token(db, token)
+        invoice = q.kind == "invoice"
+        noun = "Invoice" if invoice else "Quotation"
         total = q.grand_total or Decimal("0")
-        amount = payable_amount(total, c.advance_percent)
+        # An advance is asked against a quotation; an invoice is paid in full.
+        amount = total if invoice else payable_amount(total, c.advance_percent)
         label = f"Advance ({c.advance_percent.normalize():f}% of ₹{inr(total)})" if amount != total else "Total amount"
         if valid_vpa(c.upi_vpa):
-            uri = upi_uri(c.upi_vpa, c.business_name, amount, f"Quote {q.number}")
+            uri = upi_uri(c.upi_vpa, c.business_name, amount, f"{'Invoice' if invoice else 'Quote'} {q.number}")
             pay = (f'<a class="btn" href="{html.escape(uri)}">Pay with any UPI app</a>'
                    f'<div class="qr">{qr_svg(uri)}</div>'
                    f'<p class="muted">Or scan with any UPI app. UPI ID: <code>{html.escape(c.upi_vpa)}</code></p>')
         else:
             pay = f'<p class="muted">Please contact {html.escape(c.business_name)} at +{c.wa_phone} for payment details.</p>'
         return PAY_PAGE.format(
-            biz=html.escape(c.business_name), number=html.escape(q.number or ""), amount=inr(amount).removesuffix(".00"),
+            biz=html.escape(c.business_name), noun=noun, noun_lower=noun.lower(), number=html.escape(q.number or ""), amount=inr(amount).removesuffix(".00"),
             label=html.escape(label), pay=pay, pdf=f"/q/{html.escape(token)}.pdf",
         )
 
@@ -209,7 +216,7 @@ def pay_page(token: str):
 async def quote_pdf(token: str):
     with SessionLocal() as db:
         q, _ = _quote_by_token(db, token)
-        key, filename = q.pdf_key, pdf_filename(q.number or "quote")
+        key, filename = q.pdf_key, pdf_filename(q.number or "quote", q.kind)
     try:
         data = await get_storage().get(key) if key else None
     except FileNotFoundError:

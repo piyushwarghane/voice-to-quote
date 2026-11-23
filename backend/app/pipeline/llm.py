@@ -1,4 +1,5 @@
-"""Claude calls: extract line items from a note (+ photos), and interpret the contractor's reply."""
+"""Claude calls: extract line items from a note (+ photos), read a paper bill / old quotation (photos or PDF),
+and interpret the contractor's reply to a draft."""
 
 import base64
 import json
@@ -9,7 +10,7 @@ from typing import Protocol
 import anthropic
 
 from app.config import settings
-from app.pipeline.schemas import Extraction, ReplyDecision
+from app.pipeline.schemas import BillReplyDecision, Extraction, PaperBill, ReplyDecision
 
 log = logging.getLogger(__name__)
 
@@ -47,6 +48,48 @@ Never invent values that were not said.
 """
 
 
+BILL_SYSTEM = """You read photos or PDFs of Indian contractors' paper bills and quotations (printed or
+handwritten; English, Hindi or Marathi) and report exactly what is written, as structured data.
+Contractors do interiors, modular kitchens, fabrication, solar and electrical work.
+
+Rules:
+- Report only what is written. Never compute, correct or fill in a quantity, rate, amount or total:
+  if the paper's arithmetic looks wrong, still report the numbers as written (our code checks them).
+- One entry in `lines` per item row. Skip tax rows (CGST/SGST/IGST), round-off and total rows: they are
+  not items. A discount row is not an item either; mention it in `ambiguities`.
+- Several pages or photos may be one bill; read them together. Do not repeat a row seen twice.
+- `unclear`: true when any number on that row is hard to read. Do not guess a smudged digit.
+- `prices_include_gst`: true only if the paper says rates include GST/tax ("incl. GST", "inclusive");
+  false if GST is added separately or the paper says "+ GST"/"GST extra"; null if it does not say.
+- `written_items_total`: the total of item amounts before tax as written; if the paper shows no tax,
+  its total. Null if no total is written.
+- `customer_*` fields are about the buyer (the party billed), never the contractor who issued it.
+- Translate descriptions to short English item names; keep brand/material words.
+- If something is unclear, add a short Hinglish question to `ambiguities` instead of guessing.
+"""
+
+BILL_REPLY_SYSTEM = """A contractor is reviewing a draft invoice on WhatsApp. It was read from a photo of
+their paper bill. They have replied; decide what the reply means.
+Replies are short Hinglish/Marathi/English, e.g. "haan sahi hai", "rate GST ke saath hain", "line 3 ka
+amount 5400 hai", "18% GST", "customer ka naam Patil hai", "cancel".
+
+- confirm: they agree the invoice is correct.
+- cancel: drop this invoice.
+- edit: they change something or answer an open question. Return the FULL updated bill with only that
+  change applied; keep everything else identical. Specifically:
+  - "rates include GST" -> prices_include_gst true; "GST alag/extra" -> false.
+  - A GST % they state goes in that line's gst_rate (or every line's, if they say it for all).
+  - A line whose numbers they confirm or correct gets unclear=false.
+  - A mismatch (qty x rate vs amount): if they say the written amount is right, set that line's rate
+    to null and keep quantity and amount; if they say the rate is right, set amount to null.
+  - Total mismatch: if they say the lines are right, set written_items_total to null; otherwise
+    change the line they name.
+- new_quote: the message describes a different, new job (a voice quote), not a change to this bill.
+- other: anything else; put a short Hinglish reply in `reply_text`.
+Never invent values that were not said.
+"""
+
+
 class LLM(Protocol):
     async def extract(self, transcript: str, images: list[tuple[bytes, str]], rate_card_names: list[str]) -> Extraction:
         """`images` are (bytes, mime) pairs."""
@@ -54,7 +97,14 @@ class LLM(Protocol):
 
     async def interpret_reply(self, extraction: dict, lines_summary: str, questions: list[str], reply: str) -> ReplyDecision: ...
 
+    async def read_bill(self, files: list[tuple[bytes, str]], note: str) -> PaperBill:
+        """`files` are (bytes, mime) pairs: images or PDFs. `note` says what the pages are."""
+        ...
 
+    async def interpret_bill_reply(self, bill: dict, lines_summary: str, questions: list[str], reply: str) -> BillReplyDecision: ...
+
+
+NL = "\n"
 IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
 
 
@@ -62,6 +112,14 @@ def _image_block(data: bytes, mime: str) -> dict:
     media_type = mime if mime in IMAGE_TYPES else "image/jpeg"
     return {"type": "image",
             "source": {"type": "base64", "media_type": media_type, "data": base64.standard_b64encode(data).decode()}}
+
+
+def _file_block(data: bytes, mime: str) -> dict:
+    if mime == "application/pdf":
+        return {"type": "document",
+                "source": {"type": "base64", "media_type": "application/pdf",
+                           "data": base64.standard_b64encode(data).decode()}}
+    return _image_block(data, mime)
 
 
 def _log_usage(response, requested_model: str, purpose: str, seconds: float) -> None:
@@ -128,5 +186,27 @@ class ClaudeLLM:
             system=REPLY_SYSTEM,
             content=[{"type": "text", "text": text}],
             fmt=ReplyDecision,
+            effort="low",
+        )
+
+    async def read_bill(self, files: list[tuple[bytes, str]], note: str) -> PaperBill:
+        content: list[dict] = [_file_block(data, mime) for data, mime in files]
+        content.append({"type": "text", "text": note})
+        return await self._parse(
+            model=settings.anthropic_model, system=BILL_SYSTEM, content=content, fmt=PaperBill, effort="medium"
+        )
+
+    async def interpret_bill_reply(self, bill: dict, lines_summary: str, questions: list[str], reply: str) -> BillReplyDecision:
+        text = (
+            f"Current bill (JSON):{NL}{json.dumps(bill, ensure_ascii=False)}{NL}{NL}"
+            f"Draft invoice as shown to the contractor:{NL}{lines_summary}{NL}{NL}"
+            f"Open questions:{NL}" + (NL.join(f"- {q}" for q in questions) or "(none)")
+            + f"{NL}{NL}Contractor's reply:{NL}{reply}"
+        )
+        return await self._parse(
+            model=settings.anthropic_reply_model,
+            system=BILL_REPLY_SYSTEM,
+            content=[{"type": "text", "text": text}],
+            fmt=BillReplyDecision,
             effort="low",
         )
