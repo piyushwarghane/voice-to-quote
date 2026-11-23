@@ -37,16 +37,25 @@ class Settings(BaseSettings):
     match_threshold: float = 80.0  # rapidfuzz score (0-100) needed to accept a rate-card match
     pending_media_minutes: int = 15  # photos sent this long before a voice note are attached to it
 
+    # Blob storage (app.storage): local | s3 (AWS S3 or Cloudflare R2)
+    storage_backend: str = "local"
+    s3_bucket: str = ""
+    s3_endpoint_url: str = ""  # R2: https://<account_id>.r2.cloudflarestorage.com ; empty for AWS
+    s3_region: str = ""  # R2: auto ; AWS: ap-south-1
+    s3_access_key_id: str = ""
+    s3_secret_access_key: str = ""
+    s3_prefix: str = ""
+
+    # Job queue (app.jobs)
+    run_worker_in_app: bool = True  # false when a separate `python -m app.worker` process runs jobs
+    worker_concurrency: int = 4
+
+    # Observability
+    sentry_dsn: str = ""
+    environment: str = "dev"
+
     # Admin API
     admin_token: str = "change-me-admin"
-
-    @property
-    def media_dir(self) -> Path:
-        return self.data_dir / "media"
-
-    @property
-    def pdf_dir(self) -> Path:
-        return self.data_dir / "pdfs"
 
 
 settings = Settings()

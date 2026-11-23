@@ -45,7 +45,11 @@ class _PDF(FPDF):
         self.cell(0, 6, _t(self.footer_text), align="C")
 
 
-def render_quote_pdf(contractor: Contractor, quote: Quote, totals: Totals, out_dir: Path) -> Path:
+def pdf_filename(number: str) -> str:
+    return f"Quotation-{number.replace('/', '-')}.pdf"
+
+
+def render_quote_pdf(contractor: Contractor, quote: Quote, totals: Totals) -> bytes:
     pdf = _PDF(format="A4")
     pdf.footer_text = f"Quotation {quote.number} | Generated on WhatsApp"
     pdf.set_auto_page_break(auto=True, margin=18)
@@ -165,7 +169,4 @@ def render_quote_pdf(contractor: Contractor, quote: Quote, totals: Totals, out_d
     pdf.set_font(FONT, "B", 9.5)
     pdf.cell(w, 5, _t(f"For {contractor.business_name}"), align="R", new_x="LMARGIN", new_y="NEXT")
 
-    out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / f"{quote.number.replace('/', '-')}.pdf"
-    pdf.output(str(path))
-    return path
+    return bytes(pdf.output())

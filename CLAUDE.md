@@ -6,14 +6,17 @@ A WhatsApp-only quoting product for small Indian contractors (interiors, modular
 **Full plan** (competitors, roadmap, unit economics): `C:\Users\acer\.claude\plans\pasted-content-id-3917-a-small-humming-valley.md`.
 
 ## Status
-- Phase 1 (core quote loop) and Phase 2 (customer sending) are done. 83 tests pass.
+- Phase 1 (core quote loop), Phase 2 (customer sending) and hardening are done. 109 tests pass.
   - Phase 2 covers: send button → `quote_sent` template → Accept/Question → `/pay/{token}` UPI page, delivery statuses, the 24-hour-window fallback, IGST by site state, and the Noto/Devanagari PDF.
-- Not yet verified against the live Claude, Sarvam or WhatsApp services, or in Docker. **Templates have not been submitted to Meta yet** (`scripts/create_templates.py`).
-- Next: hardening: job queue, Alembic, R2/S3, Sentry/Langfuse.
-- Then Phase 3 (paper bill → invoice, rate card from old quotes), Phase 4 (follow-ups and milestones), Phase 5 (Next.js dashboard, Pune pilot).
+  - Hardening covers: DB job queue (`app/jobs.py`), Alembic migrations, S3/R2 storage, Sentry, per-call LLM usage logs, WhatsApp HTTP retries.
+- Not yet verified against the live Claude, Sarvam or WhatsApp services, in Docker, on Postgres (the suite supports `TEST_DATABASE_URL`, see `tests/conftest.py`), or against a real S3/R2 bucket. **Templates have not been submitted to Meta yet** (`scripts/create_templates.py`).
+- Langfuse deferred: the `llm_call` log lines cover cost per quote for now.
+- Next: Phase 3 (paper bill → invoice, rate card from old quotes), Phase 4 (follow-ups and milestones), Phase 5 (Next.js dashboard, Pune pilot).
 
 ## Commands (run from `backend/`)
-- Tests: `.venv/Scripts/python -m pytest -q` (no network; fakes for WhatsApp, LLM and STT)
+- Tests: `.venv/Scripts/python -m pytest -q` (no network; fakes for WhatsApp, LLM and STT; `moto` for S3)
+- Schema change: edit `models.py`, then `.venv/Scripts/alembic revision --autogenerate -m "..."` and review the file. `test_migrations_match_models` fails if you forget. Never use `create_all`.
+- Separate worker process (optional): `.venv/Scripts/python -m app.worker` with `RUN_WORKER_IN_APP=false` on the web app
 - Terminal simulator, no WhatsApp needed (needs `ANTHROPIC_API_KEY` in `.env`): `.venv/Scripts/python -m scripts.simulate`
 - Server: `.venv/Scripts/uvicorn app.main:app --reload`
 - Production-like: `docker compose up --build` (app + Postgres)
@@ -22,10 +25,14 @@ A WhatsApp-only quoting product for small Indian contractors (interiors, modular
 ## Architecture (`backend/app/`)
 | File | Role |
 |---|---|
-| `main.py` | FastAPI webhook: verify, `X-Hub-Signature-256` check, dedupe by `wa_message_id`, `BackgroundTasks`. Also admin routes (`X-Admin-Token`) for contractor upsert and rate-card CSV |
+| `main.py` | FastAPI webhook: verify, `X-Hub-Signature-256` check, then the dedupe row and a job are written in **one transaction** (no work in the request). Also admin routes (`X-Admin-Token`), `/pay/{token}`, `/q/{token}.pdf` |
+| `jobs.py`, `worker.py` | Durable DB job queue: at-least-once, retries with backoff then `dead`, `run_at` scheduling (for Phase 4 nudges), jobs with the same `key` (sender phone) run one at a time in order. Kinds: `wa_inbound`, `wa_status`. Worker runs in-app by default |
+| `db.py`, `../migrations/` | Engine, naming convention, `migrate()` = `alembic upgrade head` (run at startup) |
+| `storage.py` | `Storage` Protocol: `LocalStorage` (dev) / `S3Storage` (AWS or R2). Keys `media/{contractor}/…`, `pdfs/{contractor}/…`; DB stores keys, never paths |
+| `observability.py` | Optional Sentry; scrubs request bodies and locals (customer data) before sending |
 | `conversation.py` | State machine for contractor **and** customer. `handle(Inbound)`, `handle_status(StatusUpdate)`. Quote status: `awaiting_confirm → confirmed → sent → viewed → accepted`, or `cancelled`. Contractor button ids: `confirm:` / `cancel:` / `send:` / `keep:{quote_id}`. Customer template payloads: `accept:` / `ask:{public_token}`; only the number the quote was sent to may act. A bare phone or shared contact sets the customer number. `_notify` switches to the `quote_update` template outside the contractor's 24 h window |
 | `pipeline/schemas.py` | Pydantic models that double as Claude output formats (`Extraction`, `ExtractedItem`, `ReplyDecision`) |
-| `pipeline/llm.py` | `ClaudeLLM` using `AsyncAnthropic().beta.messages.parse(output_format=...)` |
+| `pipeline/llm.py` | `ClaudeLLM` using `AsyncAnthropic().beta.messages.parse(output_format=...)` (the SDK helper maps this to `output_config.format`; correct as is). Logs one `llm_call` line per call (tokens, served-by model, latency, request id) |
 | `pipeline/units.py` | Units and quantity maths |
 | `pipeline/match.py` | rapidfuzz matching to the rate card |
 | `pipeline/pricing.py` | Builds priced lines and questions |
@@ -33,7 +40,7 @@ A WhatsApp-only quoting product for small Indian contractors (interiors, modular
 | `pipeline/words.py` | Amount in words (lakh/crore) and `inr()` formatting |
 | `pipeline/stt.py` | Sarvam speech-to-text with ffmpeg chunking |
 | `readback.py`, `pdf/render.py` | WhatsApp read-back text; fpdf2 quotation PDF (vendored Noto fonts in `pdf/fonts/`, HarfBuzz shaping via `uharfbuzz`) |
-| `whatsapp/client.py` | `Messenger` Protocol + `WhatsAppCloud` (text, buttons with optional PDF header, document, `upload_media`, `send_template` → wamid) |
+| `whatsapp/client.py` | `Messenger` Protocol + `WhatsAppCloud` (text, buttons with optional PDF header, document, `upload_media`, `send_template` → wamid). Files are `Doc(bytes, filename)`. Retries 429/5xx/network per request |
 | `whatsapp/templates.py` | Template definitions (submitted by `scripts/create_templates.py`) **and** their send-time components, kept in one file so the order of variables and buttons can't drift |
 | `payments/upi.py` | VPA check, advance amount, `upi://pay` URI, QR SVG (segno). Served by `GET /pay/{token}`; the PDF is at `GET /q/{token}.pdf` |
 | `pipeline/states.py`, `pipeline/phone.py` | GST state codes from a state name (place of supply); Indian mobile → E.164 digits |
@@ -47,7 +54,8 @@ Dependencies are injected through Protocols. Tests use the fakes in `tests/test_
 - **Nothing reaches an end customer without the contractor's explicit ✅.** Confirming a draft does not send it; only the `send:{id}` tap does.
 - **First contact with a customer is always an approved template**, never free-form text.
 - GST rates live on rate-card rows (config), never hard-coded. See the `gst-rules` skill; it is unreviewed until a CA signs off.
-- Never commit `.env` or real customer data.
+- Never commit `.env` or real customer data. Storage buckets stay private; Sentry never receives request bodies.
+- **`Conversation.handle` is at-most-once:** it must never raise into the job queue (a retry would re-run Claude and create duplicate drafts). Transient WhatsApp errors are retried per request in the client instead.
 
 ## Conventions
 - **Claude models are set in `.env`.** Defaults: `claude-opus-5-5` for extraction (effort medium) and `claude-haiku-5-5` for replies (effort low).

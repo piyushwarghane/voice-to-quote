@@ -3,7 +3,7 @@
 import base64
 import json
 import logging
-from pathlib import Path
+import time
 from typing import Protocol
 
 import anthropic
@@ -48,15 +48,33 @@ Never invent values that were not said.
 
 
 class LLM(Protocol):
-    async def extract(self, transcript: str, image_paths: list[Path], rate_card_names: list[str]) -> Extraction: ...
+    async def extract(self, transcript: str, images: list[tuple[bytes, str]], rate_card_names: list[str]) -> Extraction:
+        """`images` are (bytes, mime) pairs."""
+        ...
 
     async def interpret_reply(self, extraction: dict, lines_summary: str, questions: list[str], reply: str) -> ReplyDecision: ...
 
 
-def _image_block(path: Path) -> dict:
-    media_type = "image/png" if path.suffix.lower() == ".png" else "image/jpeg"
-    data = base64.standard_b64encode(path.read_bytes()).decode()
-    return {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": data}}
+IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
+
+
+def _image_block(data: bytes, mime: str) -> dict:
+    media_type = mime if mime in IMAGE_TYPES else "image/jpeg"
+    return {"type": "image",
+            "source": {"type": "base64", "media_type": media_type, "data": base64.standard_b64encode(data).decode()}}
+
+
+def _log_usage(response, requested_model: str, purpose: str, seconds: float) -> None:
+    """One structured line per call: the raw material for cost-per-quote (unit economics) and for
+    spotting fallbacks/refusals. Contains no message content."""
+    u = response.usage
+    log.info(
+        "llm_call purpose=%s model=%s served_by=%s stop=%s in=%s out=%s cache_read=%s cache_write=%s secs=%.2f req=%s",
+        purpose, requested_model, getattr(response, "model", "?"), response.stop_reason,
+        getattr(u, "input_tokens", None), getattr(u, "output_tokens", None),
+        getattr(u, "cache_read_input_tokens", None), getattr(u, "cache_creation_input_tokens", None),
+        seconds, getattr(response, "_request_id", None),
+    )
 
 
 class ClaudeLLM:
@@ -69,6 +87,7 @@ class ClaudeLLM:
             # On a safety decline, the API re-runs the request on a fallback model in the same call.
             # (Haiku has no server-side fallback.)
             extra = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
+        started = time.monotonic()
         response = await self.client.beta.messages.parse(
             model=model,
             max_tokens=16000,
@@ -78,12 +97,13 @@ class ClaudeLLM:
             output_config={"effort": effort},
             **extra,
         )
+        _log_usage(response, model, fmt.__name__, time.monotonic() - started)
         if response.stop_reason == "refusal" or response.parsed_output is None:
             raise RuntimeError(f"Claude returned no structured output (stop_reason={response.stop_reason})")
         return response.parsed_output
 
-    async def extract(self, transcript: str, image_paths: list[Path], rate_card_names: list[str]) -> Extraction:
-        content: list[dict] = [_image_block(p) for p in image_paths]
+    async def extract(self, transcript: str, images: list[tuple[bytes, str]], rate_card_names: list[str]) -> Extraction:
+        content: list[dict] = [_image_block(data, mime) for data, mime in images]
         content.append(
             {
                 "type": "text",

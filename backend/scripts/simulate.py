@@ -24,6 +24,7 @@ from app.models import Contractor
 from app.pipeline.llm import ClaudeLLM
 from app.pipeline.stt import transcribe
 from app.ratecard import parse_rate_card_csv
+from app.whatsapp.client import Doc
 
 PHONE = "919999900000"
 SAMPLE = Path(__file__).resolve().parent.parent / "samples" / "rate_card_demo.csv"
@@ -41,16 +42,24 @@ class ConsoleMessenger:
     async def send_text(self, to: str, text: str) -> None:
         print(f"\n{self._who(to)} {text}\n")
 
-    async def send_buttons(self, to: str, body: str, buttons: list[tuple[str, str]], document: Path | None = None) -> None:
+    @staticmethod
+    def _save(doc: Doc) -> Path:
+        """Write the PDF somewhere you can open it (the app itself keeps it in app.storage)."""
+        out = settings.data_dir / "sim-pdfs" / doc.filename
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(doc.data)
+        return out.resolve()
+
+    async def send_buttons(self, to: str, body: str, buttons: list[tuple[str, str]], document: Doc | None = None) -> None:
         self.last_buttons = buttons
-        doc = f"   📄 PDF: {document.resolve()}\n" if document else ""
+        doc = f"   📄 PDF: {self._save(document)}\n" if document else ""
         print(f"\n🤖 {body}\n{doc}   [buttons: {' | '.join(t for _, t in buttons)}]  (type /confirm)\n")
 
-    async def send_document(self, to: str, path: Path, caption: str = "") -> None:
-        print(f"\n🤖 📄 {caption}\n   PDF: {path.resolve()}\n")
+    async def send_document(self, to: str, doc: Doc, caption: str = "") -> None:
+        print(f"\n🤖 📄 {caption}\n   PDF: {self._save(doc)}\n")
 
-    async def upload_media(self, path: Path, mime: str = "application/pdf") -> str:
-        return f"sim-media-{path.name}"
+    async def upload_media(self, doc: Doc) -> str:
+        return f"sim-media-{doc.filename}"
 
     async def send_template(self, to: str, name: str, language: str, components: list[dict]) -> str:
         self.last_template = (to, components)

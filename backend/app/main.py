@@ -1,14 +1,15 @@
+import asyncio
 import hashlib
 import hmac
 import html
 import json
 import logging
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from decimal import Decimal
-from pathlib import Path
 
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, UploadFile
+from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -16,13 +17,19 @@ from sqlalchemy.exc import IntegrityError
 from app.config import settings
 from app.conversation import Conversation, Inbound, StatusUpdate
 from app.db import SessionLocal, init_db
+from app.jobs import enqueue
 from app.models import Contractor, InboundMessage, Quote, RateItem
+from app.observability import init_observability
+from app.pdf.render import pdf_filename
 from app.payments.upi import payable_amount, qr_svg, upi_uri, valid_vpa
 from app.pipeline.words import inr
 from app.ratecard import RateCardError, parse_rate_card_csv
+from app.storage import get_storage
+from app.worker import WA_INBOUND, WA_STATUS, build_worker
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("app")
+init_observability("web")
 
 
 def build_conversation() -> Conversation:
@@ -38,7 +45,15 @@ async def lifespan(app: FastAPI):
     init_db()
     if not hasattr(app.state, "conversation"):
         app.state.conversation = build_conversation()
+    app.state.worker = build_worker(app.state.conversation)
+    task = asyncio.create_task(app.state.worker.run_forever()) if settings.run_worker_in_app else None
     yield
+    if task:
+        app.state.worker.stop()
+        try:
+            await asyncio.wait_for(task, timeout=20)  # let in-flight jobs finish; the rest stay queued
+        except asyncio.TimeoutError:
+            log.warning("worker still busy at shutdown; unfinished jobs will be re-queued after the lease")
 
 
 app = FastAPI(title="Voice-to-Quote", lifespan=lifespan)
@@ -108,9 +123,12 @@ def parse_statuses(payload: dict) -> list[StatusUpdate]:
     return out
 
 
-def _first_time(msg: Inbound) -> bool:
+def _accept_message(msg: Inbound) -> bool:
+    """Record the message id and queue its job in ONE transaction: a Meta retry hits the unique
+    constraint and is dropped, and a crash can't leave a message marked seen but never processed."""
     with SessionLocal() as db:
         db.add(InboundMessage(wa_message_id=msg.wa_message_id, from_phone=msg.from_phone, kind=msg.kind))
+        enqueue(db, WA_INBOUND, asdict(msg), key=msg.from_phone)
         try:
             db.commit()
             return True
@@ -118,20 +136,26 @@ def _first_time(msg: Inbound) -> bool:
             return False
 
 
+def _accept_status(st: StatusUpdate) -> None:
+    with SessionLocal() as db:  # idempotent handler (statuses only move forward), so no de-dupe row
+        enqueue(db, WA_STATUS, asdict(st), key=f"st:{st.wa_message_id}"[:64])
+        db.commit()
+
+
 @app.post("/webhook")
-async def receive_webhook(
-    request: Request, background: BackgroundTasks, x_hub_signature_256: str | None = Header(default=None)
-):
+async def receive_webhook(request: Request, x_hub_signature_256: str | None = Header(default=None)):
     body = await request.body()
     _check_signature(body, x_hub_signature_256)
     payload = json.loads(body or b"{}")
-    conversation: Conversation = request.app.state.conversation
+    queued = 0
     for msg in parse_messages(payload):
-        if _first_time(msg):  # Meta retries webhooks; process each message once
-            background.add_task(conversation.handle, msg)
-    for st in parse_statuses(payload):  # idempotent: statuses only move forward
-        background.add_task(conversation.handle_status, st)
-    return {"ok": True}  # must answer fast; the work runs after the response
+        queued += await asyncio.to_thread(_accept_message, msg)
+    for st in parse_statuses(payload):
+        await asyncio.to_thread(_accept_status, st)
+        queued += 1
+    if queued and hasattr(request.app.state, "worker"):
+        request.app.state.worker.wake()
+    return {"ok": True}  # must answer fast; the work runs in the job worker
 
 
 # ---------------- Customer-facing pages (linked from the quote_sent template) ----------------
@@ -182,13 +206,18 @@ def pay_page(token: str):
 
 
 @app.get("/q/{token}.pdf")
-def quote_pdf(token: str):
+async def quote_pdf(token: str):
     with SessionLocal() as db:
         q, _ = _quote_by_token(db, token)
-        path = Path(q.pdf_path or "")
-        if not path.exists():
-            raise HTTPException(404, "not found")
-        return FileResponse(path, media_type="application/pdf", filename=f"Quotation-{q.number.replace('/', '-')}.pdf")
+        key, filename = q.pdf_key, pdf_filename(q.number or "quote")
+    try:
+        data = await get_storage().get(key) if key else None
+    except FileNotFoundError:
+        data = None
+    if data is None:
+        raise HTTPException(404, "not found")
+    return Response(data, media_type="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="{filename}"', "Cache-Control": "private"})
 
 
 # ---------------- Admin (onboarding until the dashboard exists) ----------------

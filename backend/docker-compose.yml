@@ -6,14 +6,29 @@ services:
       POSTGRES_PASSWORD: vq
       POSTGRES_DB: vq
     volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vq -d vq"]
+      interval: 2s
+      retries: 30
   app:
     build: .
     env_file: .env
     environment:
       DATABASE_URL: postgresql+psycopg://vq:vq@db:5432/vq
     ports: ["8000:8000"]
-    volumes: [appdata:/data]
-    depends_on: [db]
+    volumes: [appdata:/data]  # only used when STORAGE_BACKEND=local
+    depends_on:
+      db: {condition: service_healthy}
+  # To run jobs in a separate process, set RUN_WORKER_IN_APP=false on `app` and uncomment:
+  # worker:
+  #   build: .
+  #   env_file: .env
+  #   environment:
+  #     DATABASE_URL: postgresql+psycopg://vq:vq@db:5432/vq
+  #   command: ["python", "-m", "app.worker"]
+  #   volumes: [appdata:/data]
+  #   depends_on:
+  #     db: {condition: service_healthy}
 volumes:
   pgdata:
   appdata:

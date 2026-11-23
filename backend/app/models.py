@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import JSON, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
@@ -62,14 +62,14 @@ class Quote(Base):
     status: Mapped[str] = mapped_column(String(20), default="draft", index=True)
     number: Mapped[str | None] = mapped_column(String(30), nullable=True)
     customer_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
-    customer_phone: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    customer_phone: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
     site_address: Mapped[str | None] = mapped_column(Text, nullable=True)
     site_state_code: Mapped[str | None] = mapped_column(String(2), nullable=True)
     transcript: Mapped[str] = mapped_column(Text, default="")
     extraction: Mapped[dict] = mapped_column(JSON, default=dict)  # last Extraction (LLM output, as JSON)
     lines: Mapped[list] = mapped_column(JSON, default=list)  # priced lines (see pipeline.pricing)
     questions: Mapped[list] = mapped_column(JSON, default=list)
-    pdf_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    pdf_key: Mapped[str | None] = mapped_column(Text, nullable=True)  # key in app.storage
     grand_total: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)  # frozen at confirm
     # Unguessable id for customer-facing links (/pay/{token}, /q/{token}.pdf) and template button payloads
     public_token: Mapped[str | None] = mapped_column(String(40), unique=True, nullable=True)
@@ -87,7 +87,7 @@ class PendingMedia(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     contractor_id: Mapped[int] = mapped_column(ForeignKey("contractors.id"), index=True)
-    path: Mapped[str] = mapped_column(Text)
+    storage_key: Mapped[str] = mapped_column(Text)
     mime: Mapped[str] = mapped_column(String(50))
     quote_id: Mapped[int | None] = mapped_column(ForeignKey("quotes.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -117,5 +117,27 @@ class OutboundMessage(Base):
     template: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="accepted")  # accepted|sent|delivered|read|failed
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class Job(Base):
+    """Durable work queue (see app.jobs). Also the scheduler: a job runs at or after `run_at`."""
+
+    __tablename__ = "jobs"
+    __table_args__ = (Index("ix_jobs_claim", "status", "run_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(50))
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    # Jobs sharing a key never run concurrently (e.g. the sender's phone: keep their messages in order)
+    key: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    status: Mapped[str] = mapped_column(String(10), default="queued")  # queued | running | done | dead
+    run_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=5)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    locked_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)

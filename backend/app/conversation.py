@@ -19,6 +19,7 @@ Nothing reaches a customer without the contractor's explicit tap on the send but
 import logging
 import re
 import secrets
+import tempfile
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -32,7 +33,7 @@ from app.config import settings
 from app.db import SessionLocal
 from app.models import Contractor, OutboundMessage, PendingMedia, Quote
 from app.payments.upi import payable_amount, valid_vpa
-from app.pdf.render import render_quote_pdf
+from app.pdf.render import pdf_filename, render_quote_pdf
 from app.pipeline.gst import compute_totals, financial_year
 from app.pipeline.llm import LLM
 from app.pipeline.phone import looks_like_phone_only, normalize_in_phone
@@ -42,7 +43,8 @@ from app.pipeline.states import state_code, state_name
 from app.pipeline.words import inr
 from app.readback import build_readback, lines_summary
 from app.whatsapp import templates as tpl
-from app.whatsapp.client import Messenger
+from app.storage import Storage, get_storage
+from app.whatsapp.client import Doc, Messenger
 
 log = logging.getLogger(__name__)
 
@@ -95,11 +97,13 @@ class Conversation:
         llm: LLM,
         transcribe: Callable[[Path], Awaitable[str]],
         session_factory=SessionLocal,
+        storage: Storage | None = None,
     ) -> None:
         self.wa = messenger
         self.llm = llm
         self.transcribe = transcribe
         self.session_factory = session_factory
+        self.storage = storage or get_storage()
 
     # ---------- entry points ----------
     async def handle(self, msg: Inbound) -> None:
@@ -121,9 +125,15 @@ class Conversation:
                 db.commit()
                 await self._dispatch(db, contractor, msg)
             except Exception:
+                # At-most-once on purpose: re-running a half-done step (LLM call, new draft, messages
+                # already sent) is worse than asking the user to resend. So never let this escape to
+                # the job queue's retry; transient WhatsApp errors are retried per request in the client.
                 log.exception("Failed handling message %s", msg.wa_message_id)
                 db.rollback()
-                await self.wa.send_text(msg.from_phone, "⚠️ Kuch gadbad ho gayi. Kripya dobara bhejiye.")
+                try:
+                    await self.wa.send_text(msg.from_phone, "⚠️ Kuch gadbad ho gayi. Kripya dobara bhejiye.")
+                except Exception:
+                    log.exception("Could not tell %s about the failure either", msg.from_phone)
 
     async def handle_status(self, st: StatusUpdate) -> None:
         with self.session_factory() as db:
@@ -165,8 +175,8 @@ class Conversation:
             else:
                 await self.wa.send_text(c.wa_phone, "Is contact mein Indian mobile number nahi mila.")
         elif msg.kind == "audio":
-            path = await self._save_media(msg.media_id, msg.mime)
-            text = await self.transcribe(path)
+            _, data, mime = await self._save_media(c, msg.media_id, msg.mime)
+            text = await self._transcribe_bytes(data, mime)
             if not text:
                 await self.wa.send_text(c.wa_phone, "🎙️ Voice note samajh nahi aaya. Thoda saaf bolkar dobara bhejiye.")
                 return
@@ -178,9 +188,9 @@ class Conversation:
             await self.wa.send_text(c.wa_phone, "Voice note, text ya photo bhejiye.")
 
     async def _on_image(self, db: Session, c: Contractor, msg: Inbound) -> None:
-        path = await self._save_media(msg.media_id, msg.mime)
+        key, _, mime = await self._save_media(c, msg.media_id, msg.mime)
         already = self._pending_media(db, c)
-        db.add(PendingMedia(contractor_id=c.id, path=str(path), mime=msg.mime or "image/jpeg"))
+        db.add(PendingMedia(contractor_id=c.id, storage_key=key, mime=mime or "image/jpeg"))
         db.commit()
         if not already:
             await self.wa.send_text(c.wa_phone, "📷 Photo mil gayi. Ab site ka voice note bhejiye.")
@@ -219,7 +229,8 @@ class Conversation:
     async def _new_quote(self, db: Session, c: Contractor, text: str) -> None:
         await self.wa.send_text(c.wa_phone, "⏳ Quote bana raha hoon...")
         media = self._pending_media(db, c)
-        extraction = await self.llm.extract(text, [Path(m.path) for m in media], [r.name for r in c.rate_items])
+        images = [(await self.storage.get(m.storage_key), m.mime) for m in media]
+        extraction = await self.llm.extract(text, images, [r.name for r in c.rate_items])
         quote = Quote(contractor_id=c.id, status="awaiting_confirm", transcript=text)
         db.add(quote)
         db.flush()
@@ -372,21 +383,20 @@ class Conversation:
         quote.public_token = quote.public_token or secrets.token_urlsafe(9)
         totals = compute_totals(quote.lines, c.state_code, quote.site_state_code, c.gst_scheme)
         quote.grand_total = totals.grand_total
-        path = render_quote_pdf(c, quote, totals, settings.pdf_dir / str(c.id))
-        quote.pdf_path = str(path)
+        doc = await self._store_pdf(c, quote, totals)
         db.commit()
 
         phone = normalize_in_phone(quote.customer_phone)
         if phone:
-            await self._offer_send(c, quote, phone, document=path)
+            await self._offer_send(c, quote, phone, document=doc)
         else:
             await self.wa.send_document(
-                c.wa_phone, path,
+                c.wa_phone, doc,
                 caption=f"✅ Quote {quote.number} taiyaar. Customer ko seedha bhejne ke liye unka WhatsApp number "
                         "bhejiye (ya contact share kijiye). Ya yeh PDF khud forward kar dijiye.",
             )
 
-    async def _offer_send(self, c: Contractor, quote: Quote, phone: str, document: Path | None = None) -> None:
+    async def _offer_send(self, c: Contractor, quote: Quote, phone: str, document: Doc | None = None) -> None:
         """The explicit ✅ gate: nothing goes to the customer until the contractor taps send."""
         head = f"✅ Quote {quote.number} taiyaar (₹{_rupees(quote.grand_total)}).\n" if document else ""
         who = quote.customer_name or "Customer"
@@ -402,17 +412,13 @@ class Conversation:
         if not phone:
             await self.wa.send_text(c.wa_phone, "Customer ka WhatsApp number bhejiye (ya contact share kijiye).")
             return
-        path = Path(quote.pdf_path or "")
-        if not path.exists():
-            totals = compute_totals(quote.lines, c.state_code, quote.site_state_code, c.gst_scheme)
-            path = render_quote_pdf(c, quote, totals, settings.pdf_dir / str(c.id))
-            quote.pdf_path = str(path)
         try:
-            media_id = await self.wa.upload_media(path)
+            doc = await self._load_pdf(c, quote)
+            media_id = await self.wa.upload_media(doc)
             wamid = await self.wa.send_template(
                 phone, tpl.QUOTE_SENT, settings.wa_template_lang,
                 tpl.quote_sent_components(
-                    media_id, f"Quotation-{quote.number.replace('/', '-')}.pdf",
+                    media_id, doc.filename,
                     quote.customer_name or "Sir/Madam", c.business_name, quote.number,
                     _rupees(quote.grand_total), quote.public_token,
                 ),
@@ -461,12 +467,35 @@ class Conversation:
         ).all()
         return [m for m in rows if _aware(m.created_at) >= cutoff][:5]
 
-    async def _save_media(self, media_id: str | None, mime: str | None) -> Path:
+    async def _save_media(self, c: Contractor, media_id: str | None, mime: str | None) -> tuple[str, bytes, str]:
+        """Download from WhatsApp (its URLs expire within minutes) and keep a durable copy.
+        Returns (storage key, bytes, mime)."""
         if not media_id:
             raise ValueError("message has no media id")
         data, real_mime = await self.wa.download_media(media_id)
-        mime = (mime or real_mime or "").split(";")[0]
-        settings.media_dir.mkdir(parents=True, exist_ok=True)
-        path = settings.media_dir / f"{uuid.uuid4().hex}{EXT.get(mime, '.bin')}"
-        path.write_bytes(data)
-        return path
+        mime = (mime or real_mime or "").split(";")[0].strip()
+        key = f"media/{c.id}/{uuid.uuid4().hex}{EXT.get(mime, '.bin')}"
+        await self.storage.put(key, data, mime or "application/octet-stream")
+        return key, data, mime
+
+    async def _transcribe_bytes(self, data: bytes, mime: str) -> str:
+        """STT (and ffmpeg chunking) works on a file; use a throwaway local copy."""
+        with tempfile.TemporaryDirectory(prefix="vq-audio-") as tmp:
+            path = Path(tmp) / f"note{EXT.get(mime, '.bin')}"
+            path.write_bytes(data)
+            return await self.transcribe(path)
+
+    async def _store_pdf(self, c: Contractor, quote: Quote, totals) -> Doc:
+        doc = Doc(render_quote_pdf(c, quote, totals), pdf_filename(quote.number))
+        quote.pdf_key = f"pdfs/{c.id}/{doc.filename}"
+        await self.storage.put(quote.pdf_key, doc.data, doc.mime)
+        return doc
+
+    async def _load_pdf(self, c: Contractor, quote: Quote) -> Doc:
+        if quote.pdf_key:
+            try:
+                return Doc(await self.storage.get(quote.pdf_key), pdf_filename(quote.number))
+            except FileNotFoundError:
+                log.warning("PDF %s missing from storage; re-rendering", quote.pdf_key)
+        totals = compute_totals(quote.lines, c.state_code, quote.site_state_code, c.gst_scheme)
+        return await self._store_pdf(c, quote, totals)

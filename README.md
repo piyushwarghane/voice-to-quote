@@ -77,11 +77,9 @@ uvicorn app.main:app --reload
 Install **ffmpeg** for voice notes longer than about 25 seconds. The Docker image already includes it.
 
 ## Deploy
-`docker compose up --build` runs the app with Postgres. For production, use Railway, Render or Fly.io in an Indian region, or AWS `ap-south-1`. Set `WA_APP_SECRET` so webhook signatures are checked, and use a permanent System User token for WhatsApp.
+`docker compose up --build` runs the app with Postgres. Database migrations run on startup, and the job worker runs inside the app process (set `RUN_WORKER_IN_APP=false` and run `python -m app.worker` to split it out). Set `STORAGE_BACKEND=s3` with a **private** S3 or Cloudflare R2 bucket so voice notes and PDFs don't live on the container's disk, and `SENTRY_DSN` for error reports. For production, use Railway, Render or Fly.io in an Indian region, or AWS `ap-south-1`. Set `WA_APP_SECRET` so webhook signatures are checked, and use a permanent System User token for WhatsApp.
 
 ## Known limits
 - The UPI link pays the contractor's VPA directly. Payment is not confirmed automatically; that needs Razorpay/Cashfree payment links (plan v2). Some UPI apps warn on, or cap, P2P intents with a pre-filled amount.
 - Customer-facing templates are in English (`WA_TEMPLATE_LANG=en`). Add `hi`/`mr` variants once the English ones are approved.
-- Background work runs in FastAPI `BackgroundTasks` and is lost if the server restarts mid-job. Move it to a job queue before going live.
-- Tables are created with `create_all`. Add Alembic migrations before the schema changes in production.
 - GST rules need review by a chartered accountant. Each rate-card row carries its own GST rate.

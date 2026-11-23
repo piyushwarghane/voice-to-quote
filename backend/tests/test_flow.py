@@ -1,5 +1,6 @@
 """End-to-end conversation flow with fake WhatsApp + fake LLM (no network)."""
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -15,6 +16,7 @@ from app.models import Contractor, OutboundMessage, Quote
 from app.pipeline.match import match_item
 from app.pipeline.pricing import price_extraction
 from app.pipeline.schemas import Extraction, ReplyDecision
+from app.whatsapp.client import Doc
 from tests.conftest import PHONE, dims, item
 
 
@@ -37,12 +39,15 @@ class FakeWA:
     async def send_buttons(self, to, body, buttons, document=None):
         self._rec(to, "buttons", (body, buttons))
         if document is not None:
-            self.log.append((to, "pdf", Path(document)))
+            assert isinstance(document, Doc)
+            self.log.append((to, "pdf", document))
 
-    async def send_document(self, to, path, caption=""):
-        self._rec(to, "document", Path(path))
+    async def send_document(self, to, doc, caption=""):
+        assert isinstance(doc, Doc)
+        self._rec(to, "document", doc)
 
-    async def upload_media(self, path, mime="application/pdf"):
+    async def upload_media(self, doc):
+        assert isinstance(doc, Doc) and doc.data.startswith(b"%PDF")
         return "media-1"
 
     async def send_template(self, to, name, language, components):
@@ -71,8 +76,8 @@ class FakeLLM:
         self.replies = replies or []
         self.extract_calls = []
 
-    async def extract(self, transcript, image_paths, rate_card_names):
-        self.extract_calls.append((transcript, image_paths))
+    async def extract(self, transcript, images, rate_card_names):
+        self.extract_calls.append((transcript, images))
         return self.extraction
 
     async def interpret_reply(self, extraction, lines_summary, questions, reply):
@@ -123,7 +128,7 @@ async def test_voice_to_confirmed_pdf(contractor):
 
     await convo.handle(Inbound("m3", PHONE, "text", text="haan sahi hai"))
     kind, pdf = wa.sent[-1]
-    assert kind == "document" and pdf.exists() and pdf.read_bytes().startswith(b"%PDF")
+    assert kind == "document" and pdf.data.startswith(b"%PDF") and pdf.filename == "Quotation-" +         _quote_number().replace("/", "-") + ".pdf"
     with SessionLocal() as db:
         q = db.query(Quote).one()
         assert q.status == "confirmed" and q.number.startswith("Q/") and q.number.endswith("/0001")
@@ -182,6 +187,16 @@ async def _confirmed_with_phone(advance=None, upi="test@upi"):
         return wa, convo, db.query(Quote).one().id
 
 
+def _only_quote() -> Quote:
+    with SessionLocal() as db:
+        return db.query(Quote).one()
+
+
+def _quote_number() -> str:
+    with SessionLocal() as db:
+        return db.query(Quote).one().number
+
+
 def _quote(qid) -> Quote:
     with SessionLocal() as db:
         return db.get(Quote, qid)
@@ -192,7 +207,7 @@ async def test_confirm_offers_send_and_nothing_reaches_customer_without_tap(cont
     kind, (body, buttons) = wa.sent[-1]
     assert kind == "buttons" and "+919876543210" in body
     assert buttons[0][0] == f"send:{qid}"
-    assert wa.log[-1][1] == "pdf" and wa.log[-1][2].exists()  # PDF rides on the same message
+    assert wa.log[-1][1] == "pdf" and wa.log[-1][2].data.startswith(b"%PDF")  # PDF rides on the same message
     assert wa.to(CUST) == []  # confirmed is not sent
     q = _quote(qid)
     assert q.status == "confirmed" and q.public_token and q.grand_total == D("30867")
@@ -322,7 +337,7 @@ async def test_site_in_other_state_reads_back_igst(contractor):
     await convo.handle(Inbound("m1", PHONE, "text", text="Panaji site, teen khidki"))
     body = wa.sent[-1][1][0]
     assert "IGST (Goa)" in body and "CGST" not in body
-    assert _quote(1).site_state_code == "30"
+    assert _only_quote().site_state_code == "30"
 
 
 async def test_unknown_site_state_is_a_question(contractor):
@@ -378,6 +393,8 @@ def test_webhook_verify_dedupe_and_admin(contractor, monkeypatch):
             {"id": "wamid.1", "from": PHONE, "type": "text", "text": {"body": "teen khidki"}}]}}]}]}
         assert client.post("/webhook", json=payload).status_code == 200
         client.post("/webhook", json=payload)  # Meta retry
+        assert llm.extract_calls == []  # queued, not run in the request
+        assert asyncio.run(main.app.state.worker.drain()) == 1
         assert len(llm.extract_calls) == 1
 
         # signature enforced when an app secret is configured
@@ -403,6 +420,6 @@ async def test_pdf_renders_devanagari_and_rupee(contractor):
     wa, convo = make(llm)
     await convo.handle(Inbound("m1", PHONE, "text", text="teen khidki"))
     await convo.handle(Inbound("m2", PHONE, "text", text="haan"))
-    pdf = wa.sent[-1][1].read_bytes()
+    pdf = wa.sent[-1][1].data
     fonts = set(re.findall(rb"/BaseFont /[A-Z]+\+(\w+)", pdf))
     assert {b"NotoSans", b"NotoSansDevanagari"} <= fonts
