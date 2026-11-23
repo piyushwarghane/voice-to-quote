@@ -37,6 +37,10 @@ class Settings(BaseSettings):
     match_threshold: float = 80.0  # rapidfuzz score (0-100) needed to accept a rate-card match
     pending_media_minutes: int = 15  # photos sent this long before a voice note are attached to it
 
+    # Phase 4 follow-ups (days after sending; times are moved into 10:00-19:00 IST). JSON lists in .env.
+    quote_nudge_days: list[int] = [2, 5]  # quote_reminder to a customer who hasn't accepted or replied
+    payment_reminder_days: list[int] = [3, 7]  # payment_reminder on an unpaid invoice
+
     # Blob storage (app.storage): local | s3 (AWS S3 or Cloudflare R2)
     storage_backend: str = "local"
     s3_bucket: str = ""

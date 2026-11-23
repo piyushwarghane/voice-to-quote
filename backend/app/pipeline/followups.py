@@ -1,0 +1,186 @@
+"""Phase 4 pure helpers: payment schedules (milestones), reminder timing, and spotting the contractor's
+"stage done" / "paisa aa gaya" messages. No database, no LLM: the contractor confirms every action.
+
+Milestone invoices split the *quote's taxable value* per (HSN/SAC, GST rate) group, so each milestone
+invoice carries the right tax rates (gst-rules rule 6). The last milestone takes the remainder, so the
+milestones always add up to exactly the quote's taxable value. Each invoice's grand total is rounded on
+its own (gst.compute_totals), so the sum of the milestone totals can differ from the quote total by a
+rupee or two.
+"""
+
+import re
+from datetime import datetime, time, timedelta
+from decimal import Decimal, InvalidOperation
+
+from rapidfuzz import fuzz
+
+from app.pipeline.gst import IST
+from app.pipeline.units import q2
+
+HUNDRED = Decimal("100")
+MAX_MILESTONES = 6
+MATCH_SCORE = 85.0  # rapidfuzz partial_ratio needed to treat a message as naming a milestone
+MAX_TRIGGER_WORDS = 12  # longer messages are new-quote voice notes, not "stage done" messages
+DAY_START, DAY_END = time(10, 0), time(19, 0)  # reminders reach customers only in Indian daytime
+
+# "kaam ho gaya", "carcass complete", "material aa gaya", "zala" (Marathi)
+DONE_RE = re.compile(
+    r"\b(ho\s*gay[aie]|hogay[aie]|ho\s*chuk[aie]|aa\s*gay[aie]|aagay[aie]|pahunch\s*gay[aie]|lag\s*gay[aie]|"
+    r"complete[d]?|done|finish(ed)?|khatam|pura\s*hua|pur[ae]\s*ho|z[h]?al[ae]|jhal[ae])\b", re.I)
+# "advance ka bill bhejo", "handover invoice banao"
+BILL_FOR_RE = re.compile(r"\b(bill|invoice)\b(\s+(bhejo|bhej\s*do|banao|bana\s*do|banado|send|chahiye|karo))?", re.I)
+# "paisa aa gaya", "patil ka payment mil gaya", "advance received", "paise aale" (Marathi)
+PAID_RE = re.compile(
+    r"\b(paisa|paise|paisaa|payment|pement|amount|advance|balance|rakam|cash|upi)\b.*"
+    r"\b(aa\s*gay[aie]|aagay[aie]|mil\s*gay[aie]|milgay[aie]|aay[aie]|received|jama|aal[ae]|milal[ae]|mila)\b"
+    r"|^\s*(\w+\s+(ka|ki|ne)\s+)?paid\b", re.I)
+# "hisaab", "baaki payment", "payment status"
+STATUS_RE = re.compile(
+    r"^\s*((hisaa?b|baa?ki|pending|outstanding)(\s+(payment|paisa|paise|kitna|hai|batao|dikhao|list))*"
+    r"|(payment|paisa|paise)\s+(status|baa?ki|pending|kitna\s+baa?ki)(\s+\w+)?)\s*[?.!]?\s*$", re.I)
+_FILLER = re.compile(r"\b(ka|ki|ke|ko|ne|hai|hain|bhi|sir|ji|please|plz|ab|abhi|wala|wali|cha|chi|che|the|ho)\b", re.I)
+_NAME_SKIP = {"mr", "mrs", "ms", "sir", "ji", "shri", "smt", "madam", "bhai", "seth"}
+
+
+class ScheduleError(ValueError):
+    pass
+
+
+# ---------- schedules ----------
+def default_schedule(advance_percent: Decimal | None) -> list[dict]:
+    """No schedule configured: advance + balance when the contractor asks for an advance, else one payment."""
+    p = Decimal(str(advance_percent)) if advance_percent else None
+    if p and 0 < p < HUNDRED:
+        return [
+            {"name": "Advance", "percent": str(p), "aliases": ["advance", "booking", "token"]},
+            {"name": "Balance", "percent": str(HUNDRED - p),
+             "aliases": ["balance", "baaki", "kaam", "handover", "final", "pura kaam"]},
+        ]
+    return [{"name": "Full payment", "percent": "100", "aliases": ["kaam", "handover", "final", "pura kaam", "full"]}]
+
+
+def parse_schedule(raw) -> list[dict]:
+    """Validate a contractor's milestone list, e.g.
+    [{"name": "Advance", "percent": 40}, {"name": "Material delivery", "percent": 40, "aliases": ["carcass"]}, ...]
+    Percentages must be positive and add up to exactly 100."""
+    if not isinstance(raw, list) or not raw:
+        raise ScheduleError("milestones must be a non-empty list")
+    if len(raw) > MAX_MILESTONES:
+        raise ScheduleError(f"at most {MAX_MILESTONES} milestones")
+    out, total = [], Decimal("0")
+    for m in raw:
+        if not isinstance(m, dict):
+            raise ScheduleError("each milestone must be an object")
+        name = str(m.get("name") or "").strip()
+        if not name or len(name) > 40:
+            raise ScheduleError("milestone name is required (at most 40 characters)")
+        try:
+            pct = Decimal(str(m.get("percent")))
+        except InvalidOperation:
+            raise ScheduleError(f"milestone {name!r}: percent must be a number") from None
+        if not (0 < pct <= HUNDRED) or pct != pct.quantize(Decimal("0.01")):
+            raise ScheduleError(f"milestone {name!r}: percent must be between 0 and 100 (2 decimals at most)")
+        aliases = [str(a).strip() for a in (m.get("aliases") or []) if str(a).strip()]
+        out.append({"name": name, "percent": pct_text(pct), "aliases": aliases})
+        total += pct
+    if total != HUNDRED:
+        raise ScheduleError(f"milestone percentages add up to {total.normalize():f}, not 100")
+    return out
+
+
+def contractor_schedule(milestones, advance_percent) -> list[dict]:
+    """The schedule a new quote gets: the contractor's own list, else the default."""
+    if milestones:
+        try:
+            return parse_schedule(milestones)
+        except ScheduleError:
+            pass  # validated on save; fall back rather than break a quote over bad config
+    return default_schedule(advance_percent)
+
+
+def pct_text(p) -> str:
+    return f"{Decimal(str(p)).normalize():f}"
+
+
+def split_schedule(lines: list[dict], schedule: list[dict], quote_number: str) -> list[list[dict]]:
+    """Invoice lines for each milestone: one lump-sum line per (HSN/SAC, GST rate) group of the quote."""
+    groups: dict[tuple[str, Decimal], Decimal] = {}
+    for ln in lines:
+        if ln.get("amount") is None:
+            continue
+        key = (ln.get("hsn_sac") or "", Decimal(str(ln.get("gst_rate") or 0)))
+        groups[key] = groups.get(key, Decimal("0")) + Decimal(str(ln["amount"]))
+    allocated = {k: Decimal("0") for k in groups}
+    result: list[list[dict]] = []
+    for i, m in enumerate(schedule):
+        pct = Decimal(str(m["percent"]))
+        last = i == len(schedule) - 1
+        out = []
+        for (hsn, gst), total in groups.items():
+            share = total - allocated[(hsn, gst)] if last else q2(total * pct / HUNDRED)
+            allocated[(hsn, gst)] += share
+            if share == 0:
+                continue
+            desc = f"{m['name']} ({pct_text(pct)}%) as per quotation {quote_number}"
+            if len(groups) > 1:
+                desc += f" - items @ {pct_text(gst)}% GST"
+            out.append({
+                "description": desc, "source_text": "", "material": None, "dims": None, "count": None,
+                "rate_item_id": None, "hsn_sac": hsn, "uom": "lumpsum", "qty": "1", "rate": str(q2(share)),
+                "gst_rate": str(gst), "amount": str(q2(share)), "match_score": None, "problem": None,
+            })
+        result.append(out)
+    return result
+
+
+# ---------- timing ----------
+def business_hours(dt: datetime) -> datetime:
+    """Move a reminder time into 10:00-19:00 IST (same day if early, next morning if late)."""
+    local = dt.astimezone(IST)
+    if local.time() < DAY_START:
+        local = datetime.combine(local.date(), DAY_START, IST)
+    elif local.time() >= DAY_END:
+        local = datetime.combine(local.date() + timedelta(days=1), DAY_START, IST)
+    return local
+
+
+# ---------- reading the contractor's message ----------
+def is_trigger(text: str) -> bool:
+    """A short "stage done" or "X ka bill bhejo" message."""
+    return len(text.split()) <= MAX_TRIGGER_WORDS and bool(DONE_RE.search(text) or BILL_FOR_RE.search(text))
+
+
+def is_paid(text: str) -> bool:
+    return len(text.split()) <= MAX_TRIGGER_WORDS and bool(PAID_RE.search(text))
+
+
+def is_status(text: str) -> bool:
+    return bool(STATUS_RE.match(text))
+
+
+def _name_tokens(name: str | None) -> list[str]:
+    return [t for t in re.findall(r"\w+", (name or "").lower()) if len(t) >= 3 and t not in _NAME_SKIP]
+
+
+def names_customer(text: str, customer_name: str | None) -> bool:
+    words = re.findall(r"\w+", text.lower())
+    return any(fuzz.ratio(tok, w) >= 85 for tok in _name_tokens(customer_name) for w in words)
+
+
+def _core(text: str, customer_names: list[str | None]) -> str:
+    """The message minus trigger phrases, filler words and customer names: what's left names the stage."""
+    t = DONE_RE.sub(" ", text.lower())
+    t = BILL_FOR_RE.sub(" ", t)
+    t = PAID_RE.sub(" ", t) if PAID_RE.search(t) else t
+    names = {tok for n in customer_names for tok in _name_tokens(n)}
+    words = [w for w in re.findall(r"\w+", _FILLER.sub(" ", t))
+             if not any(fuzz.ratio(w, n) >= 85 for n in names)]
+    return " ".join(words)
+
+
+def milestone_score(text: str, name: str, aliases: list[str], customer_names: list[str | None] = ()) -> float:
+    core = _core(text, list(customer_names))
+    if len(core) < 3:
+        return 0.0
+    labels = [name, *aliases]
+    return max((fuzz.partial_ratio(lbl.lower(), core) for lbl in labels if len(lbl) >= 3), default=0.0)

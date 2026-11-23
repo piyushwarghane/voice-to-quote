@@ -205,3 +205,102 @@ def test_doc_title(kind, doc_type, title):
 
     assert doc_title(kind, doc_type) == title
     assert pdf_filename("INV/26-27/0001", "invoice") == "Invoice-INV-26-27-0001.pdf"
+
+
+# ---------- Phase 4: payment schedules, reminder timing, contractor phrases ----------
+from datetime import datetime, timezone  # noqa: E402
+
+from app.pipeline.followups import (  # noqa: E402
+    IST, ScheduleError, business_hours, default_schedule, is_paid, is_status, is_trigger, milestone_score,
+    parse_schedule, split_schedule,
+)
+
+
+def test_default_schedule():
+    assert [(m["name"], m["percent"]) for m in default_schedule(D("40"))] == [("Advance", "40"), ("Balance", "60")]
+    assert [(m["name"], m["percent"]) for m in default_schedule(None)] == [("Full payment", "100")]
+    assert len(default_schedule(D("100"))) == 1
+
+
+@pytest.mark.parametrize("raw", [
+    [], "x", [{"name": "A", "percent": 50}], [{"name": "", "percent": 100}],
+    [{"name": "A", "percent": -10}, {"name": "B", "percent": 110}], [{"name": "A", "percent": "abc"}],
+    [{"name": "A", "percent": 33.333}, {"name": "B", "percent": 66.667}],
+    [{"name": str(i), "percent": 10} for i in range(10)],
+])
+def test_parse_schedule_rejects(raw):
+    with pytest.raises(ScheduleError):
+        parse_schedule(raw)
+
+
+def test_parse_schedule_normalises():
+    s = parse_schedule([{"name": " Advance ", "percent": 40}, {"name": "Carcass", "percent": "40.00", "aliases": ["material", ""]},
+                        {"name": "Handover", "percent": 20}])
+    assert s[0] == {"name": "Advance", "percent": "40", "aliases": []}
+    assert s[1]["percent"] == "40" and s[1]["aliases"] == ["material"]
+
+
+def test_split_schedule_per_gst_group_and_exact_remainder():
+    lines = [
+        {"amount": "100.01", "gst_rate": "18", "hsn_sac": "9954"},
+        {"amount": "50.00", "gst_rate": "18", "hsn_sac": "9954"},
+        {"amount": "999.99", "gst_rate": "5", "hsn_sac": "8541"},
+        {"amount": None, "gst_rate": "18", "hsn_sac": ""},  # unpriced lines are ignored
+    ]
+    sched = [{"name": "A", "percent": "33.33"}, {"name": "B", "percent": "33.33"}, {"name": "C", "percent": "33.34"}]
+    out = split_schedule(lines, sched, "Q/26-27/0001")
+    assert [len(m) for m in out] == [2, 2, 2]
+    for hsn, total in (("9954", D("150.01")), ("8541", D("999.99"))):
+        assert sum(D(ln["amount"]) for m in out for ln in m if ln["hsn_sac"] == hsn) == total
+    first = out[0][0]
+    assert first["amount"] == "50.00" and first["uom"] == "lumpsum" and first["qty"] == "1"  # 33.33% of 150.01
+    assert first["description"] == "A (33.33%) as per quotation Q/26-27/0001 - items @ 18% GST"
+    assert out[2][0]["amount"] == "50.01"  # last takes the remainder
+    assert split_schedule(lines[:1], [{"name": "Full", "percent": "100"}], "Q")[0][0]["description"] == \
+        "Full (100%) as per quotation Q"
+
+
+@pytest.mark.parametrize("ist, expected", [
+    ((2026, 11, 24, 8, 30), (2026, 11, 24, 10, 0)),
+    ((2026, 11, 24, 10, 0), (2026, 11, 24, 10, 0)),
+    ((2026, 11, 24, 15, 45), (2026, 11, 24, 15, 45)),
+    ((2026, 11, 24, 19, 0), (2026, 11, 25, 10, 0)),
+    ((2026, 11, 24, 23, 59), (2026, 11, 25, 10, 0)),
+    ((2027, 3, 31, 22, 0), (2027, 4, 1, 10, 0)),
+])
+def test_business_hours(ist, expected):
+    utc = datetime(*ist, tzinfo=IST).astimezone(timezone.utc)
+    assert business_hours(utc) == datetime(*expected, tzinfo=IST)
+
+
+@pytest.mark.parametrize("text, trigger, paid, status", [
+    ("kitchen ka carcass ho gaya", True, False, False),
+    ("balance ka bill bhejo", True, False, False),
+    ("material aa gaya site pe", True, False, False),
+    ("kaam zala", True, False, False),
+    ("paisa aa gaya", True, True, False),
+    ("Patil ka payment mil gaya", False, True, False),
+    ("advance received", False, True, False),
+    ("patil ne paid", False, True, False),
+    ("hisaab", False, False, True),
+    ("baaki payment batao", False, False, True),
+    ("payment status", False, False, True),
+    ("teen khidki dedh by sava meter aluminium, Baner site", False, False, False),
+    ("kitchen ke 4 shutter aur loft banana hai, carcass BWP ply ka hoga, sab kaam 15 din mein ho gaya to theek", False,
+     False, False),  # long voice note: never a trigger
+])
+def test_contractor_phrases(text, trigger, paid, status):
+    assert (is_trigger(text), is_paid(text), is_status(text)) == (trigger, paid, status)
+
+
+@pytest.mark.parametrize("text, name, aliases, customers, hit", [
+    ("kitchen ka carcass ho gaya", "Material delivery", ["carcass"], [], True),
+    ("material aa gaya", "Material delivery", [], [], True),
+    ("balance ka bill bhejo", "Balance", [], [], True),
+    ("Patil ka kaam ho gaya", "Balance", ["kaam"], ["Mr. Patil"], True),
+    ("haan ho gaya", "Advance", ["advance"], [], False),
+    ("ho gaya", "Handover", [], [], False),
+    ("Patil ho gaya", "Handover", [], ["Mr. Patil"], False),  # the customer's name alone names no stage
+])
+def test_milestone_score(text, name, aliases, customers, hit):
+    assert (milestone_score(text, name, aliases, customers) >= 85) == hit

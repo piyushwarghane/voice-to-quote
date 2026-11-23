@@ -34,6 +34,8 @@ Handler = Callable[[dict], Awaitable[None]]
 # Job kinds (handlers live in app.worker)
 WA_INBOUND = "wa_inbound"
 WA_STATUS = "wa_status"
+QUOTE_NUDGE = "quote_nudge"  # payload {quote_id, n}: n-th reminder about an unanswered quote
+PAYMENT_REMINDER = "payment_reminder"  # payload {quote_id, n}: n-th reminder about an unpaid invoice
 
 
 def _now() -> datetime:

@@ -13,9 +13,9 @@ from app.config import settings
 
 QUOTE_SENT = "quote_sent"  # to the customer: PDF + Accept / Question + pay link
 QUOTE_UPDATE = "quote_update"  # to the contractor when their 24 h window is closed
-QUOTE_REMINDER = "quote_reminder"  # Phase 4: day-2 / day-5 nudge
-PAYMENT_REMINDER = "payment_reminder"  # Phase 4
-INVOICE_SENT = "invoice_sent"  # to the customer: invoice PDF + pay link (paper bill now, milestones in Phase 4)
+QUOTE_REMINDER = "quote_reminder"  # to the customer: day-2 / day-5 nudge on an unanswered quote
+PAYMENT_REMINDER = "payment_reminder"  # to the customer: +3 / +7 days on an unpaid invoice
+INVOICE_SENT = "invoice_sent"  # to the customer: invoice PDF + pay link (paper bill or payment milestone)
 
 ACCEPT, ASK = "accept", "ask"  # quick-reply payload prefixes: "accept:{public_token}"
 
@@ -117,5 +117,23 @@ def invoice_sent_components(
     return [
         {"type": "header", "parameters": [{"type": "document", "document": {"id": media_id, "filename": filename}}]},
         {"type": "body", "parameters": [param(customer), param(business), param(number), param(total), param(detail)]},
+        {"type": "button", "sub_type": "url", "index": "0", "parameters": [{"type": "text", "text": token}]},
+    ]
+
+
+def quote_reminder_components(customer: str, number: str, business: str, total: str, token: str) -> list[dict]:
+    return [
+        {"type": "body", "parameters": [param(customer), param(number), param(business), param(total)]},
+        {"type": "button", "sub_type": "quick_reply", "index": "0",
+         "parameters": [{"type": "payload", "payload": f"{ACCEPT}:{token}"}]},
+        {"type": "button", "sub_type": "quick_reply", "index": "1",
+         "parameters": [{"type": "payload", "payload": f"{ASK}:{token}"}]},
+    ]
+
+
+def payment_reminder_components(customer: str, amount: str, business: str, what: str, token: str) -> list[dict]:
+    """`what` fills "a payment of ₹X is due to Y for {{4}}", e.g. "invoice INV/26-27/0003"."""
+    return [
+        {"type": "body", "parameters": [param(customer), param(amount), param(business), param(what)]},
         {"type": "button", "sub_type": "url", "index": "0", "parameters": [{"type": "text", "text": token}]},
     ]

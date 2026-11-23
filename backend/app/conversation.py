@@ -12,9 +12,18 @@ Contractor (registered number):
     (no customer number yet -> contractor sends the number or shares a contact first)
 
 Customer (the number a quote was sent to):
-    template read receipt -> [quote: viewed]
-    Accept tap -> [quote: accepted], contractor pinged, customer gets the pay link
+    template read receipt -> [quote: viewed] (contractor pinged when inside their 24 h window)
+    Accept tap -> [quote: accepted], contractor pinged with the payment schedule, customer gets the
+        pay link for the first milestone
     Question tap / free text -> relayed to the contractor
+    no answer -> quote_reminder template on day 2 and day 5 (scheduled jobs)
+
+Phase 4, payments (contractor):
+    confirming a quote freezes its payment schedule (Milestone rows: advance / stages / balance)
+    "carcass ho gaya" / "balance ka bill bhejo" -> milestone invoice draft -> same confirm / send loop
+    invoice sent -> payment_reminder template at +3 and +7 days until it is marked paid
+    "paisa aa gaya" -> which payment? -> tap -> [invoice: paid] / milestone paid, reminders stop
+    "hisaab" -> list of what customers still owe
 
 Nothing reaches a customer without the contractor's explicit tap on the send button.
 """
@@ -26,6 +35,7 @@ import tempfile
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Awaitable, Callable
 
@@ -34,16 +44,20 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db import SessionLocal
-from app.jobs import WA_INBOUND, enqueue
-from app.models import Contractor, Job, OutboundMessage, PendingMedia, Quote, RateCardDraft, RateItem
+from app.jobs import PAYMENT_REMINDER as PAYMENT_REMINDER_JOB
+from app.jobs import QUOTE_NUDGE, WA_INBOUND, enqueue
+from app.models import (Contractor, InboundMessage, Job, Milestone, OutboundMessage, PendingMedia, Quote,
+                        RateCardDraft, RateItem)
 from app.payments.upi import payable_amount, valid_vpa
 from app.pdf.render import pdf_filename, render_quote_pdf
 from app.pipeline.bill import clean_gstin, invoice_field_questions, price_bill, valid_gstin
+from app.pipeline.followups import (MATCH_SCORE, business_hours, contractor_schedule, is_paid, is_status, is_trigger,
+                                    milestone_score, names_customer, pct_text, split_schedule)
 from app.pipeline.gst import compute_totals, financial_year
 from app.pipeline.llm import LLM
 from app.pipeline.phone import looks_like_phone_only, normalize_in_phone
 from app.pipeline.pricing import price_extraction
-from app.pipeline.schemas import Extraction, PaperBill
+from app.pipeline.schemas import BillLine, Extraction, PaperBill
 from app.pipeline.states import state_code, state_name
 from app.pipeline.words import inr
 from app.ratecard import proposal_values, rate_card_proposals
@@ -72,6 +86,9 @@ CSW = timedelta(hours=23, minutes=30)  # WhatsApp's window is 24 h; keep a margi
 CUSTOMER_RELAY_DAYS = 30  # customer messages are relayed to the contractor this long after a quote was sent
 STATUS_RANK = {"accepted": 0, "sent": 1, "delivered": 2, "read": 3}
 CUSTOMER_ACTIONS = {tpl.ACCEPT, tpl.ASK}
+FIRST_CONTACT = (tpl.QUOTE_SENT, tpl.INVOICE_SENT)  # templates that carry the document itself
+SENT_STATES = ("sent", "viewed", "accepted", "paid")
+INVOICE_SENT_STATES = ("sent", "viewed", "paid")
 
 
 @dataclass
@@ -109,6 +126,40 @@ def _rupees(amount) -> str:
 
 def _noun(quote: Quote) -> str:
     return "Invoice" if quote.kind == "invoice" else "Quote"
+
+
+@dataclass
+class Due:
+    """Something a customer owes: an unpaid invoice we sent, or the next milestone of an accepted quote."""
+
+    button_id: str  # paid:{invoice_id} | msp:{milestone_id}
+    who: str
+    amount: Decimal
+    label: str  # e.g. "invoice INV/26-27/0002" or "Advance 40% (quote Q/26-27/0001)"
+
+    def text(self) -> str:
+        return f"{self.who} — {self.label} — ₹{_rupees(self.amount)}"
+
+
+def milestones_of(db: Session, quote_id: int) -> list[Milestone]:
+    return list(db.scalars(select(Milestone).where(Milestone.quote_id == quote_id).order_by(Milestone.seq)))
+
+
+def amount_due(db: Session, quote: Quote, c: Contractor) -> tuple[Decimal, str, bool]:
+    """What the customer is asked to pay on the pay page / after accepting: (amount, label, already paid).
+    Invoice: its total. Quote: its first milestone (the advance, or the full amount for a single stage)."""
+    total = quote.grand_total or Decimal("0")
+    if quote.kind == "invoice":
+        return total, "Total amount", quote.status == "paid"
+    ms = milestones_of(db, quote.id)
+    if not ms:  # quotes confirmed before Phase 4
+        amount = payable_amount(total, c.advance_percent)
+        label = f"Advance ({pct_text(c.advance_percent)}% of ₹{inr(total)})" if amount != total else "Total amount"
+        return amount, label, False
+    first = ms[0]
+    if len(ms) == 1:
+        return first.amount, "Total amount", first.status == "paid"
+    return first.amount, f"{first.name} ({pct_text(first.percent)}% of ₹{inr(total)})", first.status == "paid"
 
 
 def command(text: str | None) -> str | None:
@@ -175,6 +226,10 @@ class Conversation:
             quote = db.get(Quote, om.quote_id) if om.quote_id else None
             if st.status == "failed":
                 om.status, om.error = "failed", st.error
+                if om.template not in FIRST_CONTACT:  # a reminder failed: record it, nothing to undo
+                    log.warning("template %s to %s failed: %s", om.template, om.to_phone, st.error)
+                    db.commit()
+                    return
                 if quote and quote.status == "sent":
                     quote.status = "confirmed"  # lets the contractor fix the number and tap send again
                 db.commit()
@@ -182,7 +237,7 @@ class Conversation:
                     c = db.get(Contractor, quote.contractor_id)
                     await self._notify(
                         c, quote,
-                        f"⚠️ Quote {quote.number} customer (+{om.to_phone}) tak nahi pahuncha. "
+                        f"⚠️ {_noun(quote)} {quote.number} customer (+{om.to_phone}) tak nahi pahuncha. "
                         "Sahi WhatsApp number bhejiye, ya PDF khud forward kar dijiye.",
                         f"could not be delivered to +{om.to_phone}; please check the number",
                     )
@@ -190,9 +245,15 @@ class Conversation:
             if STATUS_RANK.get(st.status, -1) <= STATUS_RANK.get(om.status, -1):
                 return  # statuses can arrive out of order; only move forward
             om.status = st.status
-            if st.status == "read" and quote and quote.status == "sent" and om.template in (tpl.QUOTE_SENT, tpl.INVOICE_SENT):
+            viewed = st.status == "read" and quote and quote.status == "sent" and om.template in FIRST_CONTACT
+            if viewed:
                 quote.status, quote.viewed_at = "viewed", _now()
             db.commit()
+            if viewed:  # nice to know: free-form inside the window only, never a paid template
+                c = db.get(Contractor, quote.contractor_id)
+                who = quote.customer_name or f"+{om.to_phone}"
+                await self._notify(c, quote, f"👀 {who} ne {_noun(quote).lower()} {quote.number} dekh liya.",
+                                   "", fallback=False)
 
     # ---------- contractor ----------
     async def _dispatch(self, db: Session, c: Contractor, msg: Inbound) -> None:
@@ -253,6 +314,17 @@ class Conversation:
             await (self._new_bill if action == "bill" else self._new_rate_card)(db, c)
             return
         open_quote = self._open_quote(db, c)
+        if open_quote is None:
+            # Phase 4 messages about money already quoted. Only with no draft open, so a reply to a
+            # read-back ("haan ho gaya") is never taken for a payment or a stage.
+            if is_status(text):
+                await self._payment_status(db, c)
+                return
+            if is_paid(text):
+                await self._on_paid_text(db, c, text)
+                return
+            if is_trigger(text) and await self._on_milestone_text(db, c, text):
+                return
         if open_quote is None and (phone := looks_like_phone_only(text)):
             await self._on_phone(db, c, phone)
             return
@@ -331,6 +403,18 @@ class Conversation:
         if action in ("rc_save", "rc_incl", "rc_cancel"):
             await self._on_rate_card_button(db, c, action, qid)
             return
+        if action == "ms":
+            await self._start_milestone_invoice(db, c, qid)
+            return
+        if action == "paid":
+            await self._mark_invoice_paid(db, c, qid)
+            return
+        if action == "msp":
+            await self._mark_milestone_paid(db, c, qid)
+            return
+        if action == "no":
+            await self.wa.send_text(c.wa_phone, "👍 Theek hai.")
+            return
         quote = db.get(Quote, int(qid)) if qid.isdigit() else None
         if quote is None or quote.contractor_id != c.id:
             await self.wa.send_text(c.wa_phone, "Yeh quote ab active nahi hai.")
@@ -347,7 +431,7 @@ class Conversation:
         elif action == "send":
             if quote.status == "confirmed":
                 await self._send_to_customer(db, c, quote)
-            elif quote.status in ("sent", "viewed", "accepted"):
+            elif quote.status in SENT_STATES:
                 await self.wa.send_text(c.wa_phone, f"{_noun(quote)} {quote.number} pehle hi customer ko bhej diya gaya hai.")
             else:
                 await self.wa.send_text(c.wa_phone, "Yeh quote ab active nahi hai.")
@@ -381,23 +465,26 @@ class Conversation:
         now = _now()
         quote.status, quote.accepted_at = "accepted", now
         quote.viewed_at = quote.viewed_at or now
+        self._create_milestones(db, c, quote)  # quotes confirmed before Phase 4 get their schedule now
         db.commit()
 
+        amount, _, paid = amount_due(db, quote, c)
+        link = valid_vpa(c.upi_vpa) and bool(quote.grand_total) and not paid
         reply = f"✅ Dhanyavaad! {c.business_name} ko bata diya gaya hai."
-        if valid_vpa(c.upi_vpa) and quote.grand_total:
-            amount = payable_amount(quote.grand_total, c.advance_percent)
+        if link:
             label = "Advance" if amount != quote.grand_total else "Payment"
             reply += f"\n\n💳 {label} ₹{_rupees(amount)} UPI se: {self._pay_url(quote)}"
         await self.wa.send_text(msg.from_phone, reply)
-        await self._notify(c, quote, f"🎉 {who} ne quote {quote.number} (₹{_rupees(quote.grand_total)}) accept kar liya!",
-                           f"{who} accepted the quotation")
+        text = f"🎉 {who} ne quote {quote.number} (₹{_rupees(quote.grand_total)}) accept kar liya!"
+        text += self._schedule_text(db, quote, first_link=link)
+        await self._notify(c, quote, text, f"{who} accepted the quotation")
 
     async def _on_customer_message(self, db: Session, msg: Inbound) -> bool:
         """Free text/media from a customer we've sent a quote to: relay to the contractor."""
         since = _now() - timedelta(days=CUSTOMER_RELAY_DAYS)
         quote = db.scalar(
             select(Quote)
-            .where(Quote.customer_phone == msg.from_phone, Quote.status.in_(("sent", "viewed", "accepted")))
+            .where(Quote.customer_phone == msg.from_phone, Quote.status.in_(SENT_STATES))
             .order_by(Quote.sent_at.desc())
             .limit(1)
         )
@@ -481,12 +568,17 @@ class Conversation:
         db.commit()
 
         notes = []
+        title = "🧾 *Invoice draft*"
+        if (ms := db.scalar(select(Milestone).where(Milestone.invoice_id == quote.id))) is not None:
+            parent = db.get(Quote, ms.quote_id)
+            title = f"🧾 *Invoice draft* ({ms.name} {pct_text(ms.percent)}%)"
+            notes.append(f"Quote {parent.number} ka stage {ms.seq}: {ms.name}.")
         if c.gst_scheme == "regular" and bill.prices_include_gst:
             notes.append("Bill ke rate GST ke saath the; GST alag karke dikhaya hai.")
         if quote.customer_gstin:
             notes.append(f"Customer GSTIN: {quote.customer_gstin}")
         body = build_readback(quote.customer_name, lines, questions, totals, state_name(site_code),
-                              title="🧾 *Invoice draft*", notes=notes)
+                              title=title, notes=notes)
         await self._send_readback(c, quote, body)
 
     # ---------- Phase 3: rate card from old quotes ----------
@@ -577,6 +669,7 @@ class Conversation:
         quote.public_token = quote.public_token or secrets.token_urlsafe(9)
         totals = compute_totals(quote.lines, c.state_code, quote.site_state_code, c.gst_scheme)
         quote.grand_total = totals.grand_total
+        self._create_milestones(db, c, quote)
         doc = await self._store_pdf(c, quote, totals)
         db.commit()
 
@@ -614,6 +707,9 @@ class Conversation:
             if quote.kind == "invoice":
                 template = tpl.INVOICE_SENT
                 detail = "tax invoice" if c.gst_scheme == "regular" else "bill of supply"
+                stage = db.scalar(select(Milestone).where(Milestone.invoice_id == quote.id))
+                if stage is not None:  # "(Advance 40%, tax invoice)"
+                    detail = f"{stage.name} {pct_text(stage.percent)}%, {detail}"
                 components = tpl.invoice_sent_components(media_id, doc.filename, customer, c.business_name,
                                                          quote.number, total, detail, quote.public_token)
             else:
@@ -628,23 +724,310 @@ class Conversation:
             return
         db.add(OutboundMessage(wa_message_id=wamid or f"local-{uuid.uuid4().hex}", quote_id=quote.id,
                                to_phone=phone, template=template))
+        now = _now()
         quote.customer_phone = phone
-        quote.status, quote.sent_at = "sent", _now()
+        quote.status, quote.sent_at = "sent", now
+        ms = db.scalar(select(Milestone).where(Milestone.invoice_id == quote.id)) if quote.kind == "invoice" else None
+        if ms is not None and ms.status == "paid":  # e.g. the advance was paid on the quote's pay page
+            quote.status, quote.paid_at = "paid", ms.paid_at or now
+        elif ms is not None:
+            ms.status = "invoiced"
+        if quote.status == "sent":
+            # Follow-ups, in the same transaction as the send; each job re-checks the status when it runs.
+            kind, days = ((PAYMENT_REMINDER_JOB, settings.payment_reminder_days) if quote.kind == "invoice"
+                          else (QUOTE_NUDGE, settings.quote_nudge_days))
+            for n, d in enumerate(days, 1):
+                enqueue(db, kind, {"quote_id": quote.id, "n": n}, key=c.wa_phone,
+                        run_at=business_hours(now + timedelta(days=d)))
         db.commit()
-        after = "Payment link bhi saath gaya hai." if quote.kind == "invoice" else "Accept hote hi bataunga."
+        if quote.status == "paid":
+            after = "Payment pehle hi mil chuka hai, invoice paid hai."
+        elif quote.kind == "invoice":
+            after = "Payment link bhi saath gaya hai; paisa aane tak reminder jayenge."
+        else:
+            after = "Accept hote hi bataunga."
         await self.wa.send_text(c.wa_phone, f"📤 {_noun(quote)} {quote.number} {quote.customer_name or 'customer'} "
                                             f"ko bhej diya. {after}")
 
-    async def _notify(self, c: Contractor, quote: Quote, text: str, short: str) -> None:
-        """Message the contractor: free-form inside their 24 h window, else the quote_update template."""
+    async def _notify(self, c: Contractor, quote: Quote, text: str, short: str, fallback: bool = True) -> None:
+        """Message the contractor: free-form inside their 24 h window, else the quote_update template
+        (or nothing, with fallback=False, for news not worth a paid template)."""
         try:
             if c.last_inbound_at and _now() - _aware(c.last_inbound_at) < CSW:
                 await self.wa.send_text(c.wa_phone, text)
-            else:
+            elif fallback:
                 await self.wa.send_template(c.wa_phone, tpl.QUOTE_UPDATE, settings.wa_template_lang,
                                             tpl.quote_update_components(quote.number or "-", short))
         except Exception:
             log.exception("could not notify contractor %s", c.id)
+
+    # ---------- Phase 4: payment schedule, milestone invoices, paid ----------
+    def _create_milestones(self, db: Session, c: Contractor, quote: Quote) -> None:
+        """Freeze the quote's payment schedule (once). Amounts are each milestone invoice's grand total."""
+        if quote.kind != "quote" or not quote.number or milestones_of(db, quote.id):
+            return
+        schedule = contractor_schedule(c.milestones, c.advance_percent)
+        for seq, (m, lines) in enumerate(zip(schedule, split_schedule(quote.lines, schedule, quote.number)), 1):
+            totals = compute_totals(lines, c.state_code, quote.site_state_code, c.gst_scheme)
+            db.add(Milestone(quote_id=quote.id, seq=seq, name=m["name"], percent=Decimal(m["percent"]),
+                             aliases=m["aliases"], lines=lines, amount=totals.grand_total))
+        db.flush()
+
+    def _schedule_text(self, db: Session, quote: Quote, first_link: bool) -> str:
+        ms = milestones_of(db, quote.id)
+        if not ms:
+            return ""
+        out = ["", "", "💰 *Payment schedule:*"]
+        for m in ms:
+            note = " (customer ko UPI link gaya hai)" if m.seq == 1 and first_link else ""
+            out.append(f"{m.seq}. {m.name} {pct_text(m.percent)}% — ₹{_rupees(m.amount)}{note}")
+        out.append("")
+        if len(ms) == 1:
+            out.append("Kaam pura hone par 'kaam ho gaya' bolo, main invoice bana dunga. Paisa aaye to 'paisa aa gaya' bolo.")
+        else:
+            nxt = ms[1].name.lower()
+            out.append("Paisa aaye to 'paisa aa gaya' bolo. Agla stage pura ho to bataiye (jaise "
+                       f"'{nxt} ka bill bhejo'), main invoice bana dunga.")
+        return "\n".join(out)
+
+    def _invoice_sent(self, db: Session, ms: Milestone) -> bool:
+        inv = db.get(Quote, ms.invoice_id) if ms.invoice_id else None
+        return inv is not None and inv.status in INVOICE_SENT_STATES
+
+    def _accepted_milestones(self, db: Session, c: Contractor) -> list[tuple[Milestone, Quote]]:
+        """All milestones of accepted quotes (newest quotes first)."""
+        return list(db.execute(
+            select(Milestone, Quote).join(Quote, Milestone.quote_id == Quote.id)
+            .where(Quote.contractor_id == c.id, Quote.status == "accepted")
+            .order_by(Quote.accepted_at.desc(), Milestone.seq)
+        ).all())
+
+    def _milestone_open(self, db: Session, ms: Milestone) -> bool:
+        """No invoice sent for it yet."""
+        return ms.status != "invoiced" and not self._invoice_sent(db, ms)
+
+    def _open_milestones(self, db: Session, c: Contractor) -> list[tuple[Milestone, Quote]]:
+        return [(ms, q) for ms, q in self._accepted_milestones(db, c) if self._milestone_open(db, ms)]
+
+    async def _on_milestone_text(self, db: Session, c: Contractor, text: str) -> bool:
+        """'carcass ho gaya' / 'balance ka bill bhejo': start the matching milestone invoice.
+        False when no milestone matches, so the message is handled as a new quote."""
+        cands = self._accepted_milestones(db, c)
+        if not cands:
+            return False
+        names = [q.customer_name for _, q in cands]
+        scored = [(milestone_score(text, ms.name, ms.aliases or [], names), ms, q) for ms, q in cands]
+        hits = [h for h in scored if h[0] >= MATCH_SCORE]
+        if not hits:
+            return False
+        hits = [h for h in hits if names_customer(text, h[2].customer_name)] or hits
+        open_hits = [h for h in hits if self._milestone_open(db, h[1])]
+        if not open_hits:  # the stage they named is already billed
+            _, ms, q = hits[0]
+            inv = db.get(Quote, ms.invoice_id) if ms.invoice_id else None
+            await self.wa.send_text(c.wa_phone, f"{q.customer_name or q.number} — {ms.name} ka invoice "
+                                                f"{inv.number if inv else ''} pehle hi bhej diya gaya hai.")
+            return True
+        best = max(h[0] for h in open_hits)
+        hits = [h for h in open_hits if h[0] == best]
+        if len(hits) == 1:
+            await self._start_milestone_invoice(db, c, str(hits[0][1].id))
+            return True
+        lines = [f"{i}. {q.customer_name or q.number} — {ms.name} {pct_text(ms.percent)}% — ₹{_rupees(ms.amount)}"
+                 for i, (_, ms, q) in enumerate(hits[:3], 1)]
+        more = "\n\nYahan nahi hai? Customer ke naam ke saath bataiye." if len(hits) > 3 else ""
+        await self.wa.send_buttons(
+            c.wa_phone, "🧾 Kiska invoice banaun?\n" + "\n".join(lines) + more,
+            [(f"ms:{ms.id}", f"{i}. {(q.customer_name or q.number)}"[:20]) for i, (_, ms, q) in enumerate(hits[:3], 1)],
+        )
+        return True
+
+    async def _start_milestone_invoice(self, db: Session, c: Contractor, ref: str) -> None:
+        ms = db.get(Milestone, int(ref)) if ref.isdigit() else None
+        quote = db.get(Quote, ms.quote_id) if ms else None
+        if quote is None or quote.contractor_id != c.id or quote.status != "accepted":
+            await self.wa.send_text(c.wa_phone, "Yeh stage ab active nahi hai.")
+            return
+        inv = db.get(Quote, ms.invoice_id) if ms.invoice_id else None
+        if inv is not None and inv.status != "cancelled":
+            if inv.status in INVOICE_SENT_STATES:
+                await self.wa.send_text(c.wa_phone, f"Invoice {inv.number} ({ms.name}) pehle hi bhej diya gaya hai.")
+                return
+            if inv.status == "confirmed":
+                phone = normalize_in_phone(inv.customer_phone)
+                if phone:
+                    await self._offer_send(c, inv, phone, document=await self._load_pdf(c, inv))
+                else:
+                    await self.wa.send_document(c.wa_phone, await self._load_pdf(c, inv),
+                                                caption=f"Invoice {inv.number} taiyaar hai. Customer ka number bhejiye.")
+                return
+            inv.status = "cancelled"  # an old draft for this stage: start it again from the schedule
+        if (open_quote := self._open_quote(db, c)) is not None:
+            open_quote.status = "cancelled"
+        inv = Quote(contractor_id=c.id, kind="invoice", status="awaiting_confirm",
+                    transcript=f"[milestone {ms.seq}] {ms.name}", customer_phone=quote.customer_phone)
+        db.add(inv)
+        db.flush()
+        ms.invoice_id = inv.id
+        # Phrased as a paper bill so corrections ("address Baner hai") reuse the Phase 3 edit loop.
+        bill = PaperBill(
+            customer_name=quote.customer_name, customer_phone=quote.customer_phone,
+            customer_gstin=quote.customer_gstin, site_address=quote.site_address,
+            site_state=state_name(quote.site_state_code) or None, bill_date=None,
+            lines=[BillLine(description=ln["description"], hsn_sac=ln["hsn_sac"] or None, quantity=1,
+                            unit="lumpsum", rate=float(ln["amount"]), amount=float(ln["amount"]),
+                            gst_rate=float(ln["gst_rate"]), unclear=False) for ln in ms.lines],
+            written_items_total=None, prices_include_gst=False, ambiguities=[],
+        )
+        await self._reprice_bill_and_readback(db, c, inv, bill)
+
+    def _payments_due(self, db: Session, c: Contractor) -> list[Due]:
+        dues: list[Due] = []
+        invoices = db.scalars(
+            select(Quote).where(Quote.contractor_id == c.id, Quote.kind == "invoice", Quote.status.in_(("sent", "viewed")))
+            .order_by(Quote.sent_at.desc())
+        ).all()
+        for inv in invoices:
+            dues.append(Due(f"paid:{inv.id}", inv.customer_name or f"+{inv.customer_phone}", inv.grand_total,
+                            f"invoice {inv.number}"))
+        accepted = db.scalars(
+            select(Quote).where(Quote.contractor_id == c.id, Quote.kind == "quote", Quote.status == "accepted")
+            .order_by(Quote.accepted_at.desc())
+        ).all()
+        for q in accepted:
+            nxt = next((m for m in milestones_of(db, q.id) if m.status != "paid"), None)
+            if nxt is not None and not self._invoice_sent(db, nxt):  # a sent invoice is listed above
+                dues.append(Due(f"msp:{nxt.id}", q.customer_name or f"+{q.customer_phone}", nxt.amount,
+                                f"{nxt.name} {pct_text(nxt.percent)}% (quote {q.number})"))
+        return dues
+
+    async def _on_paid_text(self, db: Session, c: Contractor, text: str) -> None:
+        dues = self._payments_due(db, c)
+        if not dues:
+            await self.wa.send_text(c.wa_phone, "Koi baaki payment nahi mili. (Pehle quote accept ho ya invoice bheja jaye.)")
+            return
+        dues = [d for d in dues if names_customer(text, d.who)] or dues
+        if len(dues) == 1:
+            d = dues[0]
+            await self.wa.send_buttons(
+                c.wa_phone, f"💰 {d.text()}\n\nYeh payment aa gaya? Paid mark karun? (Iske reminder band ho jayenge.)",
+                [(d.button_id, "✅ Haan, paid"), ("no:0", "❌ Nahi")],
+            )
+            return
+        lines = [f"{i}. {d.text()}" for i, d in enumerate(dues[:3], 1)]
+        more = "\n\nYahan nahi hai? Customer ke naam ke saath likhiye, jaise 'Patil ka paisa aa gaya'." if len(dues) > 3 else ""
+        await self.wa.send_buttons(
+            c.wa_phone, "💰 Kiska payment aaya?\n" + "\n".join(lines) + more,
+            [(d.button_id, f"{i}. {d.who}"[:20]) for i, d in enumerate(dues[:3], 1)],
+        )
+
+    async def _mark_invoice_paid(self, db: Session, c: Contractor, ref: str) -> None:
+        inv = db.get(Quote, int(ref)) if ref.isdigit() else None
+        if inv is None or inv.contractor_id != c.id or inv.kind != "invoice" or inv.status not in ("confirmed", "sent", "viewed", "paid"):
+            await self.wa.send_text(c.wa_phone, "Yeh invoice ab active nahi hai.")
+            return
+        if inv.status == "paid":
+            await self.wa.send_text(c.wa_phone, f"Invoice {inv.number} pehle hi paid hai.")
+            return
+        now = _now()
+        inv.status, inv.paid_at = "paid", now
+        ms = db.scalar(select(Milestone).where(Milestone.invoice_id == inv.id))
+        if ms is not None:
+            ms.status, ms.paid_at = "paid", now
+        db.commit()
+        who = inv.customer_name or f"+{inv.customer_phone}"
+        await self.wa.send_text(c.wa_phone, f"✅ {who} — invoice {inv.number} ₹{_rupees(inv.grand_total)} paid. "
+                                            f"Reminder band.{self._next_stage_hint(db, ms)}")
+
+    async def _mark_milestone_paid(self, db: Session, c: Contractor, ref: str) -> None:
+        ms = db.get(Milestone, int(ref)) if ref.isdigit() else None
+        quote = db.get(Quote, ms.quote_id) if ms else None
+        if quote is None or quote.contractor_id != c.id or quote.status != "accepted":
+            await self.wa.send_text(c.wa_phone, "Yeh stage ab active nahi hai.")
+            return
+        if ms.status == "paid":
+            await self.wa.send_text(c.wa_phone, f"{ms.name} pehle hi paid hai.")
+            return
+        ms.status, ms.paid_at = "paid", _now()
+        db.commit()
+        who = quote.customer_name or f"+{quote.customer_phone}"
+        await self.wa.send_text(c.wa_phone, f"✅ {who} — {ms.name} ₹{_rupees(ms.amount)} paid (quote {quote.number})."
+                                            f"{self._next_stage_hint(db, ms)}")
+
+    def _next_stage_hint(self, db: Session, ms: Milestone | None) -> str:
+        if ms is None:
+            return ""
+        quote = db.get(Quote, ms.quote_id)
+        rest = [m for m in milestones_of(db, ms.quote_id) if m.status != "paid"]
+        if not rest:
+            return f"\n\n🎉 Quote {quote.number} ka poora payment aa gaya!"
+        nxt = rest[0]
+        if nxt.status == "invoiced":
+            return f"\n\nAgla: {nxt.name} ₹{_rupees(nxt.amount)} (invoice bhej diya hai)."
+        return f"\n\nAgla stage: {nxt.name} {pct_text(nxt.percent)}% ₹{_rupees(nxt.amount)}. Pura ho to bataiye."
+
+    async def _payment_status(self, db: Session, c: Contractor) -> None:
+        dues = self._payments_due(db, c)
+        upcoming = []
+        for ms, q in self._open_milestones(db, c):
+            if ms.status == "pending" and not any(d.button_id == f"msp:{ms.id}" for d in dues):
+                upcoming.append(f"• {q.customer_name or q.number} — {ms.name} ₹{_rupees(ms.amount)}")
+        if not dues and not upcoming:
+            await self.wa.send_text(c.wa_phone, "✅ Koi baaki payment nahi hai.")
+            return
+        total = sum((d.amount for d in dues), Decimal("0"))
+        out = [f"📒 *Baaki payment: ₹{_rupees(total)}*"] + [f"• {d.text()}" for d in dues]
+        if upcoming:
+            out += ["", "⏳ *Aage ke stage* (kaam hone par):"] + upcoming[:10]
+        out += ["", "Paisa aaye to 'paisa aa gaya' bolo."]
+        await self.wa.send_text(c.wa_phone, "\n".join(out))
+
+    # ---------- Phase 4: scheduled reminders to customers (job handlers) ----------
+    async def nudge_quote(self, quote_id: int, n: int) -> None:
+        """n-th reminder about an unanswered quote. Raises on send failure so the job queue retries;
+        the count check makes a retry after a successful send a no-op."""
+        with self.session_factory() as db:
+            q = db.get(Quote, quote_id)
+            if q is None or q.kind != "quote" or q.status not in ("sent", "viewed") or not q.customer_phone:
+                return
+            if self._templates_sent(db, q.id, tpl.QUOTE_REMINDER) >= n:
+                return
+            if self._customer_wrote_since(db, q.customer_phone, q.sent_at):
+                return  # they asked something: the contractor is talking to them, don't nag
+            c = db.get(Contractor, q.contractor_id)
+            comps = tpl.quote_reminder_components(q.customer_name or "Sir/Madam", q.number, c.business_name,
+                                                  _rupees(q.grand_total), q.public_token)
+            wamid = await self.wa.send_template(q.customer_phone, tpl.QUOTE_REMINDER, settings.wa_template_lang, comps)
+            db.add(OutboundMessage(wa_message_id=wamid or f"local-{uuid.uuid4().hex}", quote_id=q.id,
+                                   to_phone=q.customer_phone, template=tpl.QUOTE_REMINDER))
+            db.commit()
+
+    async def remind_payment(self, quote_id: int, n: int) -> None:
+        """n-th reminder about an unpaid invoice (stops once it is marked paid)."""
+        with self.session_factory() as db:
+            inv = db.get(Quote, quote_id)
+            if inv is None or inv.kind != "invoice" or inv.status not in ("sent", "viewed") or not inv.customer_phone:
+                return
+            if self._templates_sent(db, inv.id, tpl.PAYMENT_REMINDER) >= n:
+                return
+            c = db.get(Contractor, inv.contractor_id)
+            comps = tpl.payment_reminder_components(inv.customer_name or "Sir/Madam", _rupees(inv.grand_total),
+                                                    c.business_name, f"invoice {inv.number}", inv.public_token)
+            wamid = await self.wa.send_template(inv.customer_phone, tpl.PAYMENT_REMINDER, settings.wa_template_lang, comps)
+            db.add(OutboundMessage(wa_message_id=wamid or f"local-{uuid.uuid4().hex}", quote_id=inv.id,
+                                   to_phone=inv.customer_phone, template=tpl.PAYMENT_REMINDER))
+            db.commit()
+
+    @staticmethod
+    def _templates_sent(db: Session, quote_id: int, template: str) -> int:
+        return db.scalar(select(func.count()).select_from(OutboundMessage)
+                         .where(OutboundMessage.quote_id == quote_id, OutboundMessage.template == template))
+
+    @staticmethod
+    def _customer_wrote_since(db: Session, phone: str, since: datetime | None) -> bool:
+        last = db.scalar(select(InboundMessage).where(InboundMessage.from_phone == phone)
+                         .order_by(InboundMessage.id.desc()).limit(1))
+        return last is not None and since is not None and _aware(last.created_at) > _aware(since)
 
     # ---------- helpers ----------
     @staticmethod

@@ -6,13 +6,15 @@ A WhatsApp-only quoting product for small Indian contractors (interiors, modular
 **Full plan** (competitors, roadmap, unit economics): `C:\Users\acer\.claude\plans\pasted-content-id-3917-a-small-humming-valley.md`.
 
 ## Status
-- Phase 1 (core quote loop), Phase 2 (customer sending), hardening and Phase 3 are done. 137 tests pass.
+- Phase 1 (core quote loop), Phase 2 (customer sending), hardening, Phase 3 and Phase 4 are done. 186 tests pass.
   - Phase 2 covers: send button → `quote_sent` template → Accept/Question → `/pay/{token}` UPI page, delivery statuses, the 24-hour-window fallback, IGST by site state, and the Noto/Devanagari PDF.
   - Hardening covers: DB job queue (`app/jobs.py`), Alembic migrations, S3/R2 storage, Sentry, per-call LLM usage logs, WhatsApp HTTP retries.
   - Phase 3 covers: photo or PDF of a paper bill → `read_bill` (vision) → `pipeline/bill.py` checks (qty×rate vs amount, line sum vs written total, unclear digits, GST % from paper/rate card/question, inclusive vs exclusive always asked) → invoice draft (`Quote.kind="invoice"`, `INV/{FY}/0001`) → same confirm/send loop with the `invoice_sent` template. Photos of old quotes → `RateCardDraft` → contractor taps save (GST-inclusive rates are split).
+  - Phase 4 covers: `quote_reminder` nudges on day 2 and day 5 (skipped once the customer accepts or replies); a view ping to the contractor (inside the 24 h window only); payment schedules (`Contractor.milestones`, else `advance_percent` + balance, else one full payment) frozen into `Milestone` rows when a quote is confirmed; the customer's pay link asks for milestone 1; "carcass ho gaya" / "balance ka bill bhejo" → milestone invoice draft → same confirm/send loop; `payment_reminder` at +3 and +7 days; "paisa aa gaya" → pick → paid (invoice `paid`, milestone `paid`, reminders stop); "hisaab" lists what's owed. Payment is marked by the contractor (no Razorpay webhook yet).
 - Not yet verified against the live Claude, Sarvam or WhatsApp services, in Docker, on Postgres (the suite supports `TEST_DATABASE_URL`, see `tests/conftest.py`), or against a real S3/R2 bucket. **Templates have not been submitted to Meta yet** (`scripts/create_templates.py`).
 - Langfuse deferred: the `llm_call` log lines cover cost per quote for now.
-- Next: Phase 4 (follow-ups and milestones), Phase 5 (Next.js dashboard, Pune pilot).
+- Not built from the plan's 3c: quote `rejected` / `expired` states, a receipt voucher for advances, and Razorpay payment webhooks.
+- Next: Phase 5 (Next.js dashboard, Pune pilot).
 
 ## Commands (run from `backend/`)
 - Tests: `.venv/Scripts/python -m pytest -q` (no network; fakes for WhatsApp, LLM and STT; `moto` for S3)
@@ -27,15 +29,16 @@ A WhatsApp-only quoting product for small Indian contractors (interiors, modular
 | File | Role |
 |---|---|
 | `main.py` | FastAPI webhook: verify, `X-Hub-Signature-256` check, then the dedupe row and a job are written in **one transaction** (no work in the request). Also admin routes (`X-Admin-Token`), `/pay/{token}`, `/q/{token}.pdf` |
-| `jobs.py`, `worker.py` | Durable DB job queue: at-least-once, retries with backoff then `dead`, `run_at` scheduling (for Phase 4 nudges), jobs with the same `key` (sender phone) run one at a time in order. Kinds: `wa_inbound`, `wa_status`. Worker runs in-app by default |
+| `jobs.py`, `worker.py` | Durable DB job queue: at-least-once, retries with backoff then `dead`, `run_at` scheduling (for Phase 4 nudges), jobs with the same `key` (sender phone) run one at a time in order. Kinds: `wa_inbound`, `wa_status`, `quote_nudge`, `payment_reminder` (the last two are scheduled with `run_at` and re-check the quote's status when they run). Worker runs in-app by default |
 | `db.py`, `../migrations/` | Engine, naming convention, `migrate()` = `alembic upgrade head` (run at startup) |
 | `storage.py` | `Storage` Protocol: `LocalStorage` (dev) / `S3Storage` (AWS or R2). Keys `media/{contractor}/…`, `pdfs/{contractor}/…`; DB stores keys, never paths |
 | `observability.py` | Optional Sentry; scrubs request bodies and locals (customer data) before sending |
-| `conversation.py` | State machine for contractor **and** customer. Photos/PDFs are pending media; `command()` spots whole-message "bill banao" / "rate card banao" (a caption triggers a `bill:go` job delayed 20 s so all pages arrive first). Buttons `bill:go` / `ratecard:go`, `rc_save:` / `rc_incl:` / `rc_cancel:{draft_id}`. `handle(Inbound)`, `handle_status(StatusUpdate)`. Quote status: `awaiting_confirm → confirmed → sent → viewed → accepted`, or `cancelled`. Contractor button ids: `confirm:` / `cancel:` / `send:` / `keep:{quote_id}`. Customer template payloads: `accept:` / `ask:{public_token}`; only the number the quote was sent to may act. A bare phone or shared contact sets the customer number. `_notify` switches to the `quote_update` template outside the contractor's 24 h window |
+| `conversation.py` | State machine for contractor **and** customer. Photos/PDFs are pending media; `command()` spots whole-message "bill banao" / "rate card banao" (a caption triggers a `bill:go` job delayed 20 s so all pages arrive first). Buttons `bill:go` / `ratecard:go`, `rc_save:` / `rc_incl:` / `rc_cancel:{draft_id}`. `handle(Inbound)`, `handle_status(StatusUpdate)`. Quote status: `awaiting_confirm → confirmed → sent → viewed → accepted`, or `cancelled`; invoices end at `paid`. Phase 4 phrases (`followups.is_status` / `is_paid` / `is_trigger`) are checked only when no draft is open. Buttons `ms:{milestone_id}` (start a milestone invoice), `paid:{invoice_id}`, `msp:{milestone_id}`, `no:0`. `nudge_quote` / `remind_payment` are the job handlers; they raise on a send failure so the queue retries, and a count of `OutboundMessage` rows makes a retry after a successful send a no-op. Contractor button ids: `confirm:` / `cancel:` / `send:` / `keep:{quote_id}`. Customer template payloads: `accept:` / `ask:{public_token}`; only the number the quote was sent to may act. A bare phone or shared contact sets the customer number. `_notify` switches to the `quote_update` template outside the contractor's 24 h window |
 | `pipeline/schemas.py` | Pydantic models that double as Claude output formats (`Extraction`, `ExtractedItem`, `ReplyDecision`, `PaperBill`, `BillLine`, `BillReplyDecision`) |
 | `pipeline/bill.py` | Paper bill → invoice lines + questions (arithmetic checks, GST %, inclusive split), GSTIN check, recipient-field questions |
 | `ratecard.py` | CSV import, and `rate_card_proposals` (old quotes → rows merged with the existing card) |
 | `pipeline/llm.py` | `ClaudeLLM` using `AsyncAnthropic().beta.messages.parse(output_format=...)` (the SDK helper maps this to `output_config.format`; correct as is). Logs one `llm_call` line per call (tokens, served-by model, latency, request id) |
+| `pipeline/followups.py` | Phase 4 pure helpers: schedule parse/default, `split_schedule` (stage % per HSN/GST group, last takes remainder), `business_hours` (10:00–19:00 IST), contractor phrase regexes, rapidfuzz `milestone_score` |
 | `pipeline/units.py` | Units and quantity maths |
 | `pipeline/match.py` | rapidfuzz matching to the rate card |
 | `pipeline/pricing.py` | Builds priced lines and questions |
@@ -44,7 +47,7 @@ A WhatsApp-only quoting product for small Indian contractors (interiors, modular
 | `pipeline/stt.py` | Sarvam speech-to-text with ffmpeg chunking |
 | `readback.py`, `pdf/render.py` | WhatsApp read-back text; fpdf2 quotation PDF (vendored Noto fonts in `pdf/fonts/`, HarfBuzz shaping via `uharfbuzz`) |
 | `whatsapp/client.py` | `Messenger` Protocol + `WhatsAppCloud` (text, buttons with optional PDF header, document, `upload_media`, `send_template` → wamid). Files are `Doc(bytes, filename)`. Retries 429/5xx/network per request |
-| `whatsapp/templates.py` | `quote_sent`, `quote_update`, `invoice_sent` (+ Phase 4 reminders). Template definitions (submitted by `scripts/create_templates.py`) **and** their send-time components, kept in one file so the order of variables and buttons can't drift |
+| `whatsapp/templates.py` | `quote_sent`, `quote_update`, `invoice_sent`, `quote_reminder`, `payment_reminder`. Template definitions (submitted by `scripts/create_templates.py`) **and** their send-time components, kept in one file so the order of variables and buttons can't drift |
 | `payments/upi.py` | VPA check, advance amount, `upi://pay` URI, QR SVG (segno). Served by `GET /pay/{token}`; the PDF is at `GET /q/{token}.pdf` |
 | `pipeline/states.py`, `pipeline/phone.py` | GST state codes from a state name (place of supply); Indian mobile → E.164 digits |
 

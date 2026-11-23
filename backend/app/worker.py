@@ -12,7 +12,7 @@ import signal
 
 from app.config import settings
 from app.conversation import Conversation, Inbound, StatusUpdate
-from app.jobs import WA_INBOUND, WA_STATUS, Handler, Worker
+from app.jobs import PAYMENT_REMINDER, QUOTE_NUDGE, WA_INBOUND, WA_STATUS, Handler, Worker
 
 log = logging.getLogger(__name__)
 
@@ -25,7 +25,13 @@ def build_handlers(conversation: Conversation) -> dict[str, Handler]:
     async def wa_status(payload: dict) -> None:
         await conversation.handle_status(StatusUpdate(**payload))
 
-    return {WA_INBOUND: wa_inbound, WA_STATUS: wa_status}
+    async def quote_nudge(payload: dict) -> None:
+        await conversation.nudge_quote(payload["quote_id"], payload["n"])
+
+    async def payment_reminder(payload: dict) -> None:
+        await conversation.remind_payment(payload["quote_id"], payload["n"])
+
+    return {WA_INBOUND: wa_inbound, WA_STATUS: wa_status, QUOTE_NUDGE: quote_nudge, PAYMENT_REMINDER: payment_reminder}
 
 
 def build_worker(conversation: Conversation) -> Worker:

@@ -15,13 +15,14 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
-from app.conversation import Conversation, Inbound, StatusUpdate
+from app.conversation import Conversation, Inbound, StatusUpdate, amount_due
 from app.db import SessionLocal, init_db
 from app.jobs import enqueue
 from app.models import Contractor, InboundMessage, Quote, RateItem
 from app.observability import init_observability
 from app.pdf.render import pdf_filename
-from app.payments.upi import payable_amount, qr_svg, upi_uri, valid_vpa
+from app.payments.upi import qr_svg, upi_uri, valid_vpa
+from app.pipeline.followups import ScheduleError, parse_schedule
 from app.pipeline.words import inr
 from app.ratecard import RateCardError, parse_rate_card_csv
 from app.storage import get_storage
@@ -195,11 +196,12 @@ def pay_page(token: str):
         q, c = _quote_by_token(db, token)
         invoice = q.kind == "invoice"
         noun = "Invoice" if invoice else "Quotation"
-        total = q.grand_total or Decimal("0")
-        # An advance is asked against a quotation; an invoice is paid in full.
-        amount = total if invoice else payable_amount(total, c.advance_percent)
-        label = f"Advance ({c.advance_percent.normalize():f}% of ₹{inr(total)})" if amount != total else "Total amount"
-        if valid_vpa(c.upi_vpa):
+        # An invoice is paid in full; a quotation asks for its first milestone (the advance).
+        amount, label, paid = amount_due(db, q, c)
+        if paid:
+            label = "Paid"
+            pay = '<p class="amt" style="color:#0b7a47;font-size:22px">✅ Payment received. Thank you!</p>'
+        elif valid_vpa(c.upi_vpa):
             uri = upi_uri(c.upi_vpa, c.business_name, amount, f"{'Invoice' if invoice else 'Quote'} {q.number}")
             pay = (f'<a class="btn" href="{html.escape(uri)}">Pay with any UPI app</a>'
                    f'<div class="qr">{qr_svg(uri)}</div>'
@@ -244,6 +246,9 @@ class ContractorIn(BaseModel):
     upi_vpa: str | None = None
     language: str = "hinglish"
     advance_percent: Decimal | None = None  # e.g. 40 -> the pay page asks for 40% of the total
+    # Payment schedule, e.g. [{"name": "Advance", "percent": 40}, {"name": "Carcass", "percent": 40,
+    # "aliases": ["material"]}, {"name": "Handover", "percent": 20}]. Null = advance_percent + balance.
+    milestones: list[dict] | None = None
 
 
 @app.post("/admin/contractors", dependencies=[Depends(require_admin)])
@@ -254,6 +259,11 @@ def upsert_contractor(body: ContractorIn):
         raise HTTPException(422, "upi_vpa looks invalid (expected name@bank)")
     if body.advance_percent is not None and not (0 < body.advance_percent < 100):
         raise HTTPException(422, "advance_percent must be between 0 and 100")
+    if body.milestones is not None:
+        try:
+            body.milestones = parse_schedule(body.milestones)
+        except ScheduleError as e:
+            raise HTTPException(422, f"milestones: {e}") from None
     phone = body.wa_phone.lstrip("+").replace(" ", "")
     with SessionLocal() as db:
         c = db.scalar(select(Contractor).where(Contractor.wa_phone == phone)) or Contractor(wa_phone=phone)

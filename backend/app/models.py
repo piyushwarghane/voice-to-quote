@@ -26,6 +26,9 @@ class Contractor(Base):
     language: Mapped[str] = mapped_column(String(20), default="hinglish")
     # Advance asked for on the customer's pay page, % of grand total; null = full amount
     advance_percent: Mapped[Decimal | None] = mapped_column(Numeric(5, 2), nullable=True)
+    # Payment schedule for accepted quotes, e.g. [{"name": "Advance", "percent": "40", "aliases": [...]}, ...]
+    # (pipeline.followups.parse_schedule). Null = advance_percent + balance, or one full payment.
+    milestones: Mapped[list | None] = mapped_column(JSON, nullable=True)
     # Last message FROM the contractor: free-form replies are allowed for 24 h after it (WhatsApp CSW)
     last_inbound_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -61,7 +64,7 @@ class Quote(Base):
     # quote: a quotation (voice note). invoice: a tax invoice / bill of supply (paper bill, Phase 3)
     kind: Mapped[str] = mapped_column(String(10), default="quote", server_default="quote")
     # draft -> awaiting_confirm -> confirmed -> sent -> viewed -> accepted ; or cancelled
-    # (invoices stop at sent/viewed; Phase 4 adds paid)
+    # invoices: awaiting_confirm -> confirmed -> sent -> viewed -> paid ; or cancelled
     status: Mapped[str] = mapped_column(String(20), default="draft", index=True)
     number: Mapped[str | None] = mapped_column(String(30), nullable=True)
     customer_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
@@ -80,8 +83,32 @@ class Quote(Base):
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     viewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # invoices
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class Milestone(Base):
+    """One stage of a quote's payment schedule (Phase 4). Frozen when the quote is confirmed, so the
+    milestones always add up to that quote. Each one becomes its own tax invoice (`invoice_id`)."""
+
+    __tablename__ = "milestones"
+    __table_args__ = (UniqueConstraint("quote_id", "seq"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    quote_id: Mapped[int] = mapped_column(ForeignKey("quotes.id"), index=True)
+    seq: Mapped[int] = mapped_column(Integer)  # 1-based order
+    name: Mapped[str] = mapped_column(String(40))
+    percent: Mapped[Decimal] = mapped_column(Numeric(5, 2))
+    aliases: Mapped[list] = mapped_column(JSON, default=list)
+    lines: Mapped[list] = mapped_column(JSON, default=list)  # invoice lines (pipeline.followups.split_schedule)
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 2))  # grand total of those lines
+    # pending -> invoiced (invoice sent) -> paid. Can go pending -> paid when paid before any invoice
+    # (e.g. the advance asked on the quote's own pay page).
+    status: Mapped[str] = mapped_column(String(10), default="pending")
+    invoice_id: Mapped[int | None] = mapped_column(ForeignKey("quotes.id"), nullable=True)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class PendingMedia(Base):
