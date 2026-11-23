@@ -19,7 +19,8 @@ class Settings(BaseSettings):
 
     # Speech-to-text (Sarvam)
     sarvam_api_key: str = ""
-    sarvam_stt_model: str = "saarika:v2.5"
+    sarvam_stt_model: str = "saaras:v4"
+    sarvam_stt_mode: str = "transcribe"  # transcribe | translate | verbatim | translit | codemix
     stt_chunk_seconds: int = 25  # Sarvam's sync API accepts short clips; longer notes are split with ffmpeg
 
     # Claude

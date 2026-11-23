@@ -41,7 +41,7 @@ async def _transcribe_chunk(client: httpx.AsyncClient, path: Path) -> str:
         resp = await client.post(
             SARVAM_STT_URL,
             headers={"api-subscription-key": settings.sarvam_api_key},
-            data={"model": settings.sarvam_stt_model, "language_code": "unknown"},
+            data={"model": settings.sarvam_stt_model, "mode": settings.sarvam_stt_mode, "language_code": "unknown"},
             files={"file": (path.name, f, mime)},
         )
     if resp.status_code >= 400:
