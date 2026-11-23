@@ -1,0 +1,150 @@
+"""Branded quotation PDF (fpdf2, pure Python).
+
+Uses built-in Helvetica, which only covers Latin-1: '₹' is printed as 'Rs.' and other non-Latin
+text is replaced. To print Hindi/Marathi, add a Noto Sans Devanagari TTF with `pdf.add_font(...)`
+and enable `pdf.set_text_shaping(True)` (needs `uharfbuzz`).
+"""
+
+from datetime import datetime
+from pathlib import Path
+
+from fpdf import FPDF
+
+from app.models import Contractor, Quote
+from app.pipeline.gst import Totals
+from app.pipeline.words import amount_in_words, inr
+from app.readback import dims_text, fmt_qty
+
+
+def _t(s) -> str:
+    return str(s or "").replace("₹", "Rs.").replace("×", "x").encode("latin-1", "replace").decode("latin-1")
+
+
+class _PDF(FPDF):
+    footer_text = ""
+
+    def footer(self):
+        self.set_y(-12)
+        self.set_font("Helvetica", "I", 8)
+        self.set_text_color(120)
+        self.cell(0, 6, _t(self.footer_text), align="C")
+
+
+def render_quote_pdf(contractor: Contractor, quote: Quote, totals: Totals, out_dir: Path) -> Path:
+    pdf = _PDF(format="A4")
+    pdf.footer_text = f"Quotation {quote.number} | Generated on WhatsApp"
+    pdf.set_auto_page_break(auto=True, margin=18)
+    pdf.add_page()
+    w = pdf.epw
+
+    # Header
+    pdf.set_font("Helvetica", "B", 16)
+    pdf.cell(w, 8, _t(contractor.business_name), new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("Helvetica", "", 9)
+    if contractor.address:
+        pdf.multi_cell(w, 4.5, _t(contractor.address), new_x="LMARGIN", new_y="NEXT")
+    meta = [f"Phone: +{contractor.wa_phone}"]
+    if contractor.gstin:
+        meta.append(f"GSTIN: {contractor.gstin}")
+    pdf.cell(w, 5, _t("   |   ".join(meta)), new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(3)
+
+    title = "QUOTATION" if totals.doc_type == "tax_invoice" else "QUOTATION (Bill of Supply)"
+    pdf.set_font("Helvetica", "B", 13)
+    pdf.cell(w, 8, title, align="C", new_x="LMARGIN", new_y="NEXT")
+
+    pdf.set_font("Helvetica", "", 9.5)
+    date = (quote.updated_at or datetime.now()).strftime("%d-%m-%Y")
+    pdf.cell(w / 2, 5, _t(f"To: {quote.customer_name or '-'}"))
+    pdf.cell(w / 2, 5, _t(f"Quote No: {quote.number}"), align="R", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(w / 2, 5, _t(f"Site: {quote.site_address or '-'}"))
+    pdf.cell(w / 2, 5, f"Date: {date}", align="R", new_x="LMARGIN", new_y="NEXT")
+    if quote.customer_phone:
+        pdf.cell(w, 5, _t(f"Phone: {quote.customer_phone}"), new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(3)
+
+    # Items table
+    cols = [("#", 8), ("Description", 72), ("HSN/SAC", 18), ("Qty", 18), ("Unit", 17), ("Rate", 22), ("GST%", 12), ("Amount", 24)]
+    scale = w / sum(c[1] for c in cols)
+    cols = [(n, cw * scale) for n, cw in cols]
+    pdf.set_font("Helvetica", "B", 9)
+    pdf.set_fill_color(235, 240, 248)
+    for name, cw in cols:
+        pdf.cell(cw, 7, name, border=1, fill=True, align="C")
+    pdf.ln()
+
+    pdf.set_font("Helvetica", "", 9)
+    for i, ln in enumerate(l for l in quote.lines if l.get("amount") is not None):
+        desc = ln["description"]
+        size = dims_text(ln.get("dims"))
+        if size:
+            desc += f" [{(fmt_qty(ln['count']) + ' x ') if ln.get('count') else ''}{size}]"
+        cells = [
+            (str(i + 1), "C"), (desc, "L"), (ln.get("hsn_sac") or "", "C"), (fmt_qty(ln["qty"]), "R"),
+            (ln["uom"], "C"), (inr(ln["rate"]), "R"), (fmt_qty(ln["gst_rate"]), "C"), (inr(ln["amount"]), "R"),
+        ]
+        # Row height from the wrapped description
+        desc_lines = len(pdf.multi_cell(cols[1][1], 5, _t(desc), dry_run=True, output="LINES"))
+        h = max(1, desc_lines) * 5
+        if pdf.get_y() + h > pdf.page_break_trigger:
+            pdf.add_page()
+        y = pdf.get_y()
+        x = pdf.l_margin
+        for col, ((text, align), (_, cw)) in enumerate(zip(cells, cols)):
+            pdf.set_xy(x, y)
+            if col == 1:  # description wraps
+                pdf.multi_cell(cw, 5, _t(text), border=1, align=align, max_line_height=5)
+                pdf.set_xy(x, y)
+                pdf.cell(cw, h, "", border=1)
+            else:
+                pdf.cell(cw, h, _t(text), border=1, align=align)
+            x += cw
+        pdf.set_xy(pdf.l_margin, y + h)
+
+    # Totals
+    pdf.ln(2)
+    label_w, val_w = w * 0.75, w * 0.25
+
+    def total_row(label: str, value, bold: bool = False):
+        pdf.set_font("Helvetica", "B" if bold else "", 10 if bold else 9.5)
+        pdf.cell(label_w, 6, _t(label), align="R")
+        pdf.cell(val_w, 6, _t(f"Rs. {inr(value)}"), align="R", new_x="LMARGIN", new_y="NEXT")
+
+    total_row("Taxable value", totals.subtotal)
+    for s in totals.slabs:
+        if totals.inter_state:
+            total_row(f"IGST @ {fmt_qty(s.rate)}%", s.igst)
+        else:
+            half = fmt_qty(s.rate / 2)
+            total_row(f"CGST @ {half}%", s.cgst)
+            total_row(f"SGST @ {half}%", s.sgst)
+    if totals.round_off:
+        total_row("Round off", totals.round_off)
+    total_row("Grand Total", totals.grand_total, bold=True)
+
+    pdf.ln(2)
+    pdf.set_font("Helvetica", "I", 9)
+    pdf.multi_cell(w, 5, _t(amount_in_words(totals.grand_total)), new_x="LMARGIN", new_y="NEXT")
+    if totals.doc_type == "bill_of_supply":
+        pdf.multi_cell(w, 5, "Composition taxable person / unregistered supplier, not eligible to collect tax on supplies.",
+                       new_x="LMARGIN", new_y="NEXT")
+
+    # Terms + payment
+    pdf.ln(4)
+    pdf.set_font("Helvetica", "B", 9.5)
+    pdf.cell(w, 5, "Terms", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("Helvetica", "", 9)
+    terms = ["Quotation valid for 15 days.", "Measurements are approximate; final bill as per actual work."]
+    if contractor.upi_vpa:
+        terms.append(f"Payments by UPI to: {contractor.upi_vpa}")
+    for t in terms:
+        pdf.multi_cell(w, 5, _t(f"- {t}"), new_x="LMARGIN", new_y="NEXT")
+
+    pdf.ln(10)
+    pdf.set_font("Helvetica", "B", 9.5)
+    pdf.cell(w, 5, _t(f"For {contractor.business_name}"), align="R", new_x="LMARGIN", new_y="NEXT")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"{quote.number.replace('/', '-')}.pdf"
+    pdf.output(str(path))
+    return path

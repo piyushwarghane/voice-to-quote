@@ -1,0 +1,12 @@
+name,aliases,category,uom,rate,hsn_sac,gst_rate
+Aluminium sliding window,khidki|sliding window|aluminium window|window,fabrication,sqft,450,9954,18
+UPVC casement window,upvc window|casement,fabrication,sqft,750,9954,18
+MS safety grill,grill|jaali|safety grill,fabrication,sqft,220,9954,18
+Modular kitchen base unit (BWP ply),kitchen base|base cabinet|kitchen trolley,interiors,rft,4200,9954,18
+Modular kitchen wall unit (BWP ply),kitchen upper|wall cabinet|loft,interiors,rft,3200,9954,18
+Wardrobe (laminate finish),wardrobe|almari|cupboard,interiors,sqft,1450,9954,18
+False ceiling (gypsum),pop|false ceiling|gypsum ceiling,interiors,sqft,95,9954,18
+Wall painting (premium emulsion),painting|rang|colour,interiors,sqft,28,9954,18
+Electrical point (new wiring),point|light point|switch point|wiring point,electrical,point,650,9954,18
+On-grid solar system,solar|rooftop solar|solar plant,solar,kw,52000,9954,18
+Labour - site cleaning,cleaning|safai,services,lumpsum,2500,9954,18

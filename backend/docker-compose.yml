@@ -1,0 +1,19 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: vq
+      POSTGRES_PASSWORD: vq
+      POSTGRES_DB: vq
+    volumes: [pgdata:/var/lib/postgresql/data]
+  app:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://vq:vq@db:5432/vq
+    ports: ["8000:8000"]
+    volumes: [appdata:/data]
+    depends_on: [db]
+volumes:
+  pgdata:
+  appdata:

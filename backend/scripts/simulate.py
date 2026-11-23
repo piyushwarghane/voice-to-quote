@@ -1,0 +1,106 @@
+"""Try the quote flow in your terminal, without WhatsApp. Uses real Claude (needs ANTHROPIC_API_KEY).
+
+    python -m scripts.simulate
+
+Type a site note in Hinglish (as if it were a transcribed voice note), then reply to the read-back.
+Commands:  /photo <path>   attach a site photo      /audio <path>   transcribe a voice file (needs SARVAM_API_KEY)
+           /confirm        press the ✅ button        /quit
+"""
+
+import asyncio
+import shutil
+import sys
+from pathlib import Path
+
+from sqlalchemy import select
+
+from app.config import settings
+from app.conversation import Conversation, Inbound
+from app.db import SessionLocal, init_db
+from app.models import Contractor
+from app.pipeline.llm import ClaudeLLM
+from app.pipeline.stt import transcribe
+from app.ratecard import parse_rate_card_csv
+
+PHONE = "919999900000"
+SAMPLE = Path(__file__).resolve().parent.parent / "samples" / "rate_card_demo.csv"
+
+
+class ConsoleMessenger:
+    def __init__(self) -> None:
+        self.last_buttons: list[tuple[str, str]] = []
+        self.pending_file: tuple[bytes, str] | None = None
+
+    async def send_text(self, to: str, text: str) -> None:
+        print(f"\n🤖 {text}\n")
+
+    async def send_buttons(self, to: str, body: str, buttons: list[tuple[str, str]]) -> None:
+        self.last_buttons = buttons
+        print(f"\n🤖 {body}\n   [buttons: {' | '.join(t for _, t in buttons)}]  (type /confirm)\n")
+
+    async def send_document(self, to: str, path: Path, caption: str = "") -> None:
+        print(f"\n🤖 📄 {caption}\n   PDF: {path.resolve()}\n")
+
+    async def download_media(self, media_id: str) -> tuple[bytes, str]:
+        p = Path(media_id)
+        mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".ogg": "audio/ogg",
+                ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".wav": "audio/wav"}.get(p.suffix.lower(), "application/octet-stream")
+        return p.read_bytes(), mime
+
+
+def ensure_demo_contractor() -> None:
+    with SessionLocal() as db:
+        if db.scalar(select(Contractor).where(Contractor.wa_phone == PHONE)):
+            return
+        c = Contractor(wa_phone=PHONE, business_name="Shree Ganesh Interiors & Fabrication", owner_name="Demo",
+                       address="Shop 4, Kothrud, Pune 411038", gstin="27ABCDE1234F1Z5", state_code="27",
+                       gst_scheme="regular", upi_vpa="shreeganesh@upi")
+        db.add(c)
+        db.flush()
+        c.rate_items.extend(parse_rate_card_csv(SAMPLE.read_text(encoding="utf-8"), c.id))
+        db.commit()
+        print(f"Created demo contractor with {len(c.rate_items)} rate-card items.")
+
+
+async def main() -> None:
+    init_db()
+    ensure_demo_contractor()
+    wa = ConsoleMessenger()
+    convo = Conversation(wa, ClaudeLLM(), transcribe)
+    print(__doc__)
+    n = 0
+    while True:
+        try:
+            line = input("👷 > ").strip()
+        except (EOFError, KeyboardInterrupt):
+            break
+        if not line:
+            continue
+        n += 1
+        mid = f"sim-{n}"
+        if line == "/quit":
+            break
+        if line == "/confirm":
+            if not wa.last_buttons:
+                print("(no buttons to press)")
+                continue
+            await convo.handle(Inbound(mid, PHONE, "button", button_id=wa.last_buttons[0][0]))
+        elif line.startswith("/photo ") or line.startswith("/audio "):
+            cmd, _, p = line.partition(" ")
+            p = p.strip().strip('"')
+            if not Path(p).exists():
+                print("file not found")
+                continue
+            kind = "image" if cmd == "/photo" else "audio"
+            await convo.handle(Inbound(mid, PHONE, kind, media_id=p))
+        else:
+            await convo.handle(Inbound(mid, PHONE, "text", text=line))
+
+
+if __name__ == "__main__":
+    if sys.platform == "win32":
+        sys.stdout.reconfigure(encoding="utf-8")
+    if not shutil.which("ffmpeg"):
+        print("(ffmpeg not found: /audio sends files unsplit)")
+    print(f"Data dir: {settings.data_dir.resolve()}")
+    asyncio.run(main())
