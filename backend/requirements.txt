@@ -9,3 +9,5 @@ pydantic-settings>=2.4
 python-multipart>=0.0.9
 rapidfuzz>=3.9
 fpdf2>=2.8
+segno>=1.6
+uharfbuzz>=0.39  # Devanagari shaping in the PDF

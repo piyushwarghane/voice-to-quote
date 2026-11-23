@@ -4,7 +4,10 @@
 
 Type a site note in Hinglish (as if it were a transcribed voice note), then reply to the read-back.
 Commands:  /photo <path>   attach a site photo      /audio <path>   transcribe a voice file (needs SARVAM_API_KEY)
-           /confirm        press the ✅ button        /quit
+           /confirm        press the first button (✅ Sahi hai / 📤 Customer ko bhejo)
+           /accept         act as the customer: tap Accept on the last quote_sent template
+           /customer <msg> act as the customer: send a text message            /quit
+Mention a 10-digit customer number in the note (or type it after confirming) to test sending.
 """
 
 import asyncio
@@ -29,17 +32,32 @@ SAMPLE = Path(__file__).resolve().parent.parent / "samples" / "rate_card_demo.cs
 class ConsoleMessenger:
     def __init__(self) -> None:
         self.last_buttons: list[tuple[str, str]] = []
-        self.pending_file: tuple[bytes, str] | None = None
+        self.last_template: tuple[str, list[dict]] | None = None  # (customer phone, components)
+
+    @staticmethod
+    def _who(to: str) -> str:
+        return "🤖" if to == PHONE else f"🤖 → customer +{to}:"
 
     async def send_text(self, to: str, text: str) -> None:
-        print(f"\n🤖 {text}\n")
+        print(f"\n{self._who(to)} {text}\n")
 
-    async def send_buttons(self, to: str, body: str, buttons: list[tuple[str, str]]) -> None:
+    async def send_buttons(self, to: str, body: str, buttons: list[tuple[str, str]], document: Path | None = None) -> None:
         self.last_buttons = buttons
-        print(f"\n🤖 {body}\n   [buttons: {' | '.join(t for _, t in buttons)}]  (type /confirm)\n")
+        doc = f"   📄 PDF: {document.resolve()}\n" if document else ""
+        print(f"\n🤖 {body}\n{doc}   [buttons: {' | '.join(t for _, t in buttons)}]  (type /confirm)\n")
 
     async def send_document(self, to: str, path: Path, caption: str = "") -> None:
         print(f"\n🤖 📄 {caption}\n   PDF: {path.resolve()}\n")
+
+    async def upload_media(self, path: Path, mime: str = "application/pdf") -> str:
+        return f"sim-media-{path.name}"
+
+    async def send_template(self, to: str, name: str, language: str, components: list[dict]) -> str:
+        self.last_template = (to, components)
+        body = [p["text"] for c in components if c["type"] == "body" for p in c["parameters"]]
+        hint = "  (type /accept)" if name == "quote_sent" else ""
+        print(f"\n{self._who(to)} [template {name}/{language}] {' | '.join(body)}{hint}\n")
+        return f"wamid.sim-{name}-{to}"
 
     async def download_media(self, media_id: str) -> tuple[bytes, str]:
         p = Path(media_id)
@@ -80,7 +98,19 @@ async def main() -> None:
         mid = f"sim-{n}"
         if line == "/quit":
             break
-        if line == "/confirm":
+        if line == "/accept":
+            if not wa.last_template:
+                print("(no quote sent to a customer yet)")
+                continue
+            to, comps = wa.last_template
+            payload = next(c["parameters"][0]["payload"] for c in comps if c.get("sub_type") == "quick_reply")
+            await convo.handle(Inbound(mid, to, "button", button_id=payload))
+        elif line.startswith("/customer "):
+            if not wa.last_template:
+                print("(no quote sent to a customer yet)")
+                continue
+            await convo.handle(Inbound(mid, wa.last_template[0], "text", text=line.partition(" ")[2]))
+        elif line == "/confirm":
             if not wa.last_buttons:
                 print("(no buttons to press)")
                 continue

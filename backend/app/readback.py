@@ -28,14 +28,16 @@ def line_text(i: int, ln: dict) -> str:
     return f"{head}\n   {fmt_qty(ln['qty'])} {ln['uom']} × ₹{inr(ln['rate'])} = ₹{inr(ln['amount'])}"
 
 
-def build_readback(customer: str | None, lines: list[dict], questions: list[str], totals: Totals) -> str:
+def build_readback(
+    customer: str | None, lines: list[dict], questions: list[str], totals: Totals, site_state: str = ""
+) -> str:
     out = [f"📋 *Quote draft* — {customer or 'customer ka naam nahi mila'}", ""]
     out += [line_text(i, ln) for i, ln in enumerate(lines, 1)]
     out.append("")
     out.append(f"Subtotal: ₹{inr(totals.subtotal)}")
     if totals.doc_type == "tax_invoice":
         if totals.inter_state:
-            out.append(f"IGST: ₹{inr(totals.igst)}")
+            out.append(f"IGST ({site_state or 'dusra state'}): ₹{inr(totals.igst)}")
         else:
             out.append(f"CGST + SGST: ₹{inr(totals.cgst + totals.sgst)}")
     else:

@@ -1,13 +1,24 @@
-"""Conversation state machine for one contractor on WhatsApp.
+"""Conversation state machine. Two kinds of people message us:
 
+Contractor (registered number):
     photo(s)  -> stored as pending media
     voice/text (no open draft) -> extract -> price -> read-back   [quote: awaiting_confirm]
     reply (open draft) -> confirm | edit (re-price, read-back again) | cancel | new quote
-    confirm (and no open questions) -> number + PDF -> sent to the contractor   [quote: confirmed]
+    confirm (no open questions) -> number + PDF to the contractor      [quote: confirmed]
+    "📤 Customer ko bhejo" tap -> quote_sent template to the customer  [quote: sent]
+    (no customer number yet -> contractor sends the number or shares a contact first)
+
+Customer (the number a quote was sent to):
+    template read receipt -> [quote: viewed]
+    Accept tap -> [quote: accepted], contractor pinged, customer gets the pay link
+    Question tap / free text -> relayed to the contractor
+
+Nothing reaches a customer without the contractor's explicit tap on the send button.
 """
 
 import logging
 import re
+import secrets
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -19,13 +30,18 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db import SessionLocal
-from app.models import Contractor, PendingMedia, Quote
+from app.models import Contractor, OutboundMessage, PendingMedia, Quote
+from app.payments.upi import payable_amount, valid_vpa
 from app.pdf.render import render_quote_pdf
 from app.pipeline.gst import compute_totals, financial_year
 from app.pipeline.llm import LLM
+from app.pipeline.phone import looks_like_phone_only, normalize_in_phone
 from app.pipeline.pricing import price_extraction
 from app.pipeline.schemas import Extraction
+from app.pipeline.states import state_code, state_name
+from app.pipeline.words import inr
 from app.readback import build_readback, lines_summary
+from app.whatsapp import templates as tpl
 from app.whatsapp.client import Messenger
 
 log = logging.getLogger(__name__)
@@ -33,21 +49,43 @@ log = logging.getLogger(__name__)
 NEW_QUOTE_RE = re.compile(r"^\s*(naya|new|nava|navin)\s+quote\b", re.I)
 EXT = {"audio/ogg": ".ogg", "audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/aac": ".aac",
        "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
+CSW = timedelta(hours=23, minutes=30)  # WhatsApp's window is 24 h; keep a margin for clock skew/queueing
+CUSTOMER_RELAY_DAYS = 30  # customer messages are relayed to the contractor this long after a quote was sent
+STATUS_RANK = {"accepted": 0, "sent": 1, "delivered": 2, "read": 3}
+CUSTOMER_ACTIONS = {tpl.ACCEPT, tpl.ASK}
 
 
 @dataclass
 class Inbound:
     wa_message_id: str
     from_phone: str
-    kind: str  # text | audio | image | button | other
-    text: str | None = None
+    kind: str  # text | audio | image | button | contact | other
+    text: str | None = None  # text body, image caption, or the shared contact's phone
     media_id: str | None = None
     mime: str | None = None
     button_id: str | None = None
 
 
+@dataclass
+class StatusUpdate:
+    """Delivery status of a message we sent (webhook `statuses[]`)."""
+
+    wa_message_id: str
+    status: str  # sent | delivered | read | failed
+    recipient: str
+    error: str | None = None
+
+
 def _aware(dt: datetime) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _rupees(amount) -> str:
+    return inr(amount).removesuffix(".00")
 
 
 class Conversation:
@@ -63,25 +101,69 @@ class Conversation:
         self.transcribe = transcribe
         self.session_factory = session_factory
 
-    # ---------- entry point ----------
+    # ---------- entry points ----------
     async def handle(self, msg: Inbound) -> None:
         with self.session_factory() as db:
-            contractor = db.scalar(select(Contractor).where(Contractor.wa_phone == msg.from_phone))
-            if contractor is None:
-                await self.wa.send_text(msg.from_phone, "Namaste! Yeh number abhi registered nahi hai. Signup ke liye humse sampark karein.")
-                return
             try:
+                # Template quick-replies route by their payload, so a contractor testing with their own
+                # number as the "customer" still gets the customer flow.
+                if msg.kind == "button" and (msg.button_id or "").partition(":")[0] in CUSTOMER_ACTIONS:
+                    await self._on_customer_button(db, msg)
+                    return
+                contractor = db.scalar(select(Contractor).where(Contractor.wa_phone == msg.from_phone))
+                if contractor is None:
+                    if not await self._on_customer_message(db, msg):
+                        await self.wa.send_text(
+                            msg.from_phone, "Namaste! Yeh number abhi registered nahi hai. Signup ke liye humse sampark karein."
+                        )
+                    return
+                contractor.last_inbound_at = _now()
+                db.commit()
                 await self._dispatch(db, contractor, msg)
             except Exception:
                 log.exception("Failed handling message %s", msg.wa_message_id)
                 db.rollback()
-                await self.wa.send_text(contractor.wa_phone, "⚠️ Kuch gadbad ho gayi. Kripya dobara bhejiye.")
+                await self.wa.send_text(msg.from_phone, "⚠️ Kuch gadbad ho gayi. Kripya dobara bhejiye.")
 
+    async def handle_status(self, st: StatusUpdate) -> None:
+        with self.session_factory() as db:
+            om = db.scalar(select(OutboundMessage).where(OutboundMessage.wa_message_id == st.wa_message_id))
+            if om is None or om.status == "failed":
+                return
+            quote = db.get(Quote, om.quote_id) if om.quote_id else None
+            if st.status == "failed":
+                om.status, om.error = "failed", st.error
+                if quote and quote.status == "sent":
+                    quote.status = "confirmed"  # lets the contractor fix the number and tap send again
+                db.commit()
+                if quote:
+                    c = db.get(Contractor, quote.contractor_id)
+                    await self._notify(
+                        c, quote,
+                        f"⚠️ Quote {quote.number} customer (+{om.to_phone}) tak nahi pahuncha. "
+                        "Sahi WhatsApp number bhejiye, ya PDF khud forward kar dijiye.",
+                        f"could not be delivered to +{om.to_phone}; please check the number",
+                    )
+                return
+            if STATUS_RANK.get(st.status, -1) <= STATUS_RANK.get(om.status, -1):
+                return  # statuses can arrive out of order; only move forward
+            om.status = st.status
+            if st.status == "read" and quote and quote.status == "sent" and om.template == tpl.QUOTE_SENT:
+                quote.status, quote.viewed_at = "viewed", _now()
+            db.commit()
+
+    # ---------- contractor ----------
     async def _dispatch(self, db: Session, c: Contractor, msg: Inbound) -> None:
         if msg.kind == "image":
             await self._on_image(db, c, msg)
         elif msg.kind == "button":
             await self._on_button(db, c, msg.button_id or "")
+        elif msg.kind == "contact":
+            phone = normalize_in_phone(msg.text)
+            if phone:
+                await self._on_phone(db, c, phone)
+            else:
+                await self.wa.send_text(c.wa_phone, "Is contact mein Indian mobile number nahi mila.")
         elif msg.kind == "audio":
             path = await self._save_media(msg.media_id, msg.mime)
             text = await self.transcribe(path)
@@ -95,7 +177,6 @@ class Conversation:
         else:
             await self.wa.send_text(c.wa_phone, "Voice note, text ya photo bhejiye.")
 
-    # ---------- handlers ----------
     async def _on_image(self, db: Session, c: Contractor, msg: Inbound) -> None:
         path = await self._save_media(msg.media_id, msg.mime)
         already = self._pending_media(db, c)
@@ -106,6 +187,9 @@ class Conversation:
 
     async def _on_text(self, db: Session, c: Contractor, text: str) -> None:
         open_quote = self._open_quote(db, c)
+        if open_quote is None and (phone := looks_like_phone_only(text)):
+            await self._on_phone(db, c, phone)
+            return
         if open_quote and not NEW_QUOTE_RE.match(text):
             await self._on_reply(db, c, open_quote, text)
         else:
@@ -113,6 +197,24 @@ class Conversation:
                 open_quote.status = "cancelled"
                 db.commit()
             await self._new_quote(db, c, text)
+
+    async def _on_phone(self, db: Session, c: Contractor, phone: str) -> None:
+        """Contractor sent a bare number / shared a contact: it's the customer's number."""
+        draft = self._open_quote(db, c)
+        if draft is not None:
+            draft.customer_phone = phone
+            db.commit()
+            await self.wa.send_text(c.wa_phone, f"📇 Customer number save kiya: +{phone}")
+            return
+        quote = db.scalar(
+            select(Quote).where(Quote.contractor_id == c.id, Quote.status == "confirmed").order_by(Quote.id.desc()).limit(1)
+        )
+        if quote is None:
+            await self.wa.send_text(c.wa_phone, "Number mila, lekin bhejne ke liye koi taiyaar quote nahi hai.")
+            return
+        quote.customer_phone = phone
+        db.commit()
+        await self._offer_send(c, quote, phone)
 
     async def _new_quote(self, db: Session, c: Contractor, text: str) -> None:
         await self.wa.send_text(c.wa_phone, "⏳ Quote bana raha hoon...")
@@ -148,29 +250,102 @@ class Conversation:
     async def _on_button(self, db: Session, c: Contractor, button_id: str) -> None:
         action, _, qid = button_id.partition(":")
         quote = db.get(Quote, int(qid)) if qid.isdigit() else None
-        if quote is None or quote.contractor_id != c.id or quote.status != "awaiting_confirm":
+        if quote is None or quote.contractor_id != c.id:
             await self.wa.send_text(c.wa_phone, "Yeh quote ab active nahi hai.")
             return
-        if action == "confirm":
-            await self._confirm(db, c, quote)
-        elif action == "cancel":
-            quote.status = "cancelled"
-            db.commit()
-            await self.wa.send_text(c.wa_phone, "❌ Quote cancel kar diya.")
+        if action in ("confirm", "cancel"):
+            if quote.status != "awaiting_confirm":
+                await self.wa.send_text(c.wa_phone, "Yeh quote ab active nahi hai.")
+            elif action == "confirm":
+                await self._confirm(db, c, quote)
+            else:
+                quote.status = "cancelled"
+                db.commit()
+                await self.wa.send_text(c.wa_phone, "❌ Quote cancel kar diya.")
+        elif action == "send":
+            if quote.status == "confirmed":
+                await self._send_to_customer(db, c, quote)
+            elif quote.status in ("sent", "viewed", "accepted"):
+                await self.wa.send_text(c.wa_phone, f"Quote {quote.number} pehle hi customer ko bhej diya gaya hai.")
+            else:
+                await self.wa.send_text(c.wa_phone, "Yeh quote ab active nahi hai.")
+        elif action == "keep":
+            await self.wa.send_text(c.wa_phone, "👍 Theek hai, PDF khud forward kar dijiye.")
+
+    # ---------- customer ----------
+    async def _on_customer_button(self, db: Session, msg: Inbound) -> None:
+        action, _, token = (msg.button_id or "").partition(":")
+        quote = db.scalar(select(Quote).where(Quote.public_token == token)) if token else None
+        # Only the number the quote was sent to may act on it.
+        if quote is None or quote.customer_phone != msg.from_phone or quote.status == "cancelled":
+            await self.wa.send_text(msg.from_phone, "Yeh quote ab active nahi hai.")
+            return
+        c = db.get(Contractor, quote.contractor_id)
+        who = quote.customer_name or f"+{msg.from_phone}"
+
+        if action == tpl.ASK:
+            await self.wa.send_text(msg.from_phone, f"Apna sawal yahin likh dijiye, hum {c.business_name} tak pahuncha denge.")
+            await self._notify(c, quote, f"❓ {who} ko quote {quote.number} par kuch poochna hai. Number: +{msg.from_phone}",
+                               f"{who} has a question (+{msg.from_phone})")
+            return
+
+        if quote.status == "accepted":
+            await self.wa.send_text(msg.from_phone, "✅ Yeh quote pehle hi accept ho chuka hai.")
+            return
+        if quote.status not in ("sent", "viewed"):
+            await self.wa.send_text(msg.from_phone, "Yeh quote ab active nahi hai.")
+            return
+        now = _now()
+        quote.status, quote.accepted_at = "accepted", now
+        quote.viewed_at = quote.viewed_at or now
+        db.commit()
+
+        reply = f"✅ Dhanyavaad! {c.business_name} ko bata diya gaya hai."
+        if valid_vpa(c.upi_vpa) and quote.grand_total:
+            amount = payable_amount(quote.grand_total, c.advance_percent)
+            label = "Advance" if amount != quote.grand_total else "Payment"
+            reply += f"\n\n💳 {label} ₹{_rupees(amount)} UPI se: {self._pay_url(quote)}"
+        await self.wa.send_text(msg.from_phone, reply)
+        await self._notify(c, quote, f"🎉 {who} ne quote {quote.number} (₹{_rupees(quote.grand_total)}) accept kar liya!",
+                           f"{who} accepted the quotation")
+
+    async def _on_customer_message(self, db: Session, msg: Inbound) -> bool:
+        """Free text/media from a customer we've sent a quote to: relay to the contractor."""
+        since = _now() - timedelta(days=CUSTOMER_RELAY_DAYS)
+        quote = db.scalar(
+            select(Quote)
+            .where(Quote.customer_phone == msg.from_phone, Quote.status.in_(("sent", "viewed", "accepted")))
+            .order_by(Quote.sent_at.desc())
+            .limit(1)
+        )
+        if quote is None or quote.sent_at is None or _aware(quote.sent_at) < since:
+            return False
+        c = db.get(Contractor, quote.contractor_id)
+        who = quote.customer_name or f"+{msg.from_phone}"
+        body = msg.text if msg.kind == "text" and msg.text else f"[{msg.kind} bheja hai, seedha unse dekh lijiye]"
+        await self._notify(c, quote, f"💬 {who} (quote {quote.number}):\n{body}\n\nJawab: https://wa.me/{msg.from_phone}",
+                           f"{who} sent a message: {body}")
+        await self.wa.send_text(msg.from_phone, f"👍 {c.business_name} tak pahuncha diya. Woh jaldi jawab denge.")
+        return True
 
     # ---------- core steps ----------
     async def _reprice_and_readback(self, db: Session, c: Contractor, quote: Quote, extraction: Extraction) -> None:
         lines, questions = price_extraction(extraction, list(c.rate_items), settings.match_threshold)
+        # Place of supply = site state (gst-rules rule 1). An unrecognised state is a question, never a guess.
+        site_code = state_code(extraction.site_state)
+        if extraction.site_state and site_code is None:
+            questions.append(f"Site ka state '{extraction.site_state}' samajh nahi aaya. Kaunse state mein hai?")
         quote.extraction = extraction.model_dump()
         quote.lines = lines
         quote.questions = questions
         quote.customer_name = extraction.customer_name
-        quote.customer_phone = extraction.customer_phone
+        quote.customer_phone = normalize_in_phone(extraction.customer_phone) or quote.customer_phone
         quote.site_address = extraction.site_address
+        quote.site_state_code = site_code
         db.commit()
 
         totals = compute_totals(lines, c.state_code, quote.site_state_code, c.gst_scheme)
-        body = build_readback(quote.customer_name, lines, questions, totals)
+        body = build_readback(quote.customer_name, lines, questions, totals, state_name(quote.site_state_code))
         if questions:
             await self.wa.send_text(c.wa_phone, body)
         else:
@@ -187,23 +362,90 @@ class Conversation:
             await self.wa.send_text(c.wa_phone, "Quote mein koi priced item nahi hai.")
             return
 
-        now = datetime.now(timezone.utc)
-        fy = financial_year(now)
+        fy = financial_year(_now())
         prefix = f"Q/{fy}/"
         seq = db.scalar(
             select(func.count()).select_from(Quote).where(Quote.contractor_id == c.id, Quote.number.like(f"{prefix}%"))
         )
         quote.number = f"{prefix}{seq + 1:04d}"
         quote.status = "confirmed"
+        quote.public_token = quote.public_token or secrets.token_urlsafe(9)
         totals = compute_totals(quote.lines, c.state_code, quote.site_state_code, c.gst_scheme)
+        quote.grand_total = totals.grand_total
         path = render_quote_pdf(c, quote, totals, settings.pdf_dir / str(c.id))
         quote.pdf_path = str(path)
         db.commit()
-        await self.wa.send_document(
-            c.wa_phone, path, caption=f"✅ Quote {quote.number} taiyaar. Customer ko forward kar dijiye."
+
+        phone = normalize_in_phone(quote.customer_phone)
+        if phone:
+            await self._offer_send(c, quote, phone, document=path)
+        else:
+            await self.wa.send_document(
+                c.wa_phone, path,
+                caption=f"✅ Quote {quote.number} taiyaar. Customer ko seedha bhejne ke liye unka WhatsApp number "
+                        "bhejiye (ya contact share kijiye). Ya yeh PDF khud forward kar dijiye.",
+            )
+
+    async def _offer_send(self, c: Contractor, quote: Quote, phone: str, document: Path | None = None) -> None:
+        """The explicit ✅ gate: nothing goes to the customer until the contractor taps send."""
+        head = f"✅ Quote {quote.number} taiyaar (₹{_rupees(quote.grand_total)}).\n" if document else ""
+        who = quote.customer_name or "Customer"
+        await self.wa.send_buttons(
+            c.wa_phone,
+            f"{head}{who} (+{phone}) ko WhatsApp par bhejun? Unhe Accept button aur UPI payment link milega.",
+            [(f"send:{quote.id}", "📤 Customer ko bhejo"), (f"keep:{quote.id}", "Main khud bhejunga")],
+            document=document,
         )
 
+    async def _send_to_customer(self, db: Session, c: Contractor, quote: Quote) -> None:
+        phone = normalize_in_phone(quote.customer_phone)
+        if not phone:
+            await self.wa.send_text(c.wa_phone, "Customer ka WhatsApp number bhejiye (ya contact share kijiye).")
+            return
+        path = Path(quote.pdf_path or "")
+        if not path.exists():
+            totals = compute_totals(quote.lines, c.state_code, quote.site_state_code, c.gst_scheme)
+            path = render_quote_pdf(c, quote, totals, settings.pdf_dir / str(c.id))
+            quote.pdf_path = str(path)
+        try:
+            media_id = await self.wa.upload_media(path)
+            wamid = await self.wa.send_template(
+                phone, tpl.QUOTE_SENT, settings.wa_template_lang,
+                tpl.quote_sent_components(
+                    media_id, f"Quotation-{quote.number.replace('/', '-')}.pdf",
+                    quote.customer_name or "Sir/Madam", c.business_name, quote.number,
+                    _rupees(quote.grand_total), quote.public_token,
+                ),
+            )
+        except Exception:
+            log.exception("quote_sent template failed for quote %s", quote.id)
+            db.rollback()
+            await self.wa.send_text(c.wa_phone, "⚠️ Customer ko bhej nahi paaya. Abhi PDF khud forward kar dijiye.")
+            return
+        db.add(OutboundMessage(wa_message_id=wamid or f"local-{uuid.uuid4().hex}", quote_id=quote.id,
+                               to_phone=phone, template=tpl.QUOTE_SENT))
+        quote.customer_phone = phone
+        quote.status, quote.sent_at = "sent", _now()
+        db.commit()
+        await self.wa.send_text(c.wa_phone, f"📤 Quote {quote.number} {quote.customer_name or 'customer'} ko bhej diya. "
+                                            "Accept hote hi bataunga.")
+
+    async def _notify(self, c: Contractor, quote: Quote, text: str, short: str) -> None:
+        """Message the contractor: free-form inside their 24 h window, else the quote_update template."""
+        try:
+            if c.last_inbound_at and _now() - _aware(c.last_inbound_at) < CSW:
+                await self.wa.send_text(c.wa_phone, text)
+            else:
+                await self.wa.send_template(c.wa_phone, tpl.QUOTE_UPDATE, settings.wa_template_lang,
+                                            tpl.quote_update_components(quote.number or "-", short))
+        except Exception:
+            log.exception("could not notify contractor %s", c.id)
+
     # ---------- helpers ----------
+    @staticmethod
+    def _pay_url(quote: Quote) -> str:
+        return f"{settings.public_base_url.rstrip('/')}/pay/{quote.public_token}"
+
     def _open_quote(self, db: Session, c: Contractor) -> Quote | None:
         return db.scalar(
             select(Quote)
@@ -213,7 +455,7 @@ class Conversation:
         )
 
     def _pending_media(self, db: Session, c: Contractor) -> list[PendingMedia]:
-        cutoff = datetime.now(timezone.utc) - timedelta(minutes=settings.pending_media_minutes)
+        cutoff = _now() - timedelta(minutes=settings.pending_media_minutes)
         rows = db.scalars(
             select(PendingMedia).where(PendingMedia.contractor_id == c.id, PendingMedia.quote_id.is_(None))
         ).all()

@@ -1,0 +1,110 @@
+"""WhatsApp message templates: the definitions we submit to Meta, and the send-time components.
+
+Keep both in this one file so a template's variable order / button order can't drift from the code
+that fills it. Wording is strictly transactional so Meta approves them as UTILITY (whatsapp-cloud-api
+skill: promotional wording gets re-categorised as MARKETING, which costs more).
+
+Submit with `python -m scripts.create_templates` (approval takes hours to days).
+"""
+
+import re
+
+from app.config import settings
+
+QUOTE_SENT = "quote_sent"  # to the customer: PDF + Accept / Question + pay link
+QUOTE_UPDATE = "quote_update"  # to the contractor when their 24 h window is closed
+QUOTE_REMINDER = "quote_reminder"  # Phase 4: day-2 / day-5 nudge
+PAYMENT_REMINDER = "payment_reminder"  # Phase 4
+INVOICE_MILESTONE = "invoice_milestone"  # Phase 4
+
+ACCEPT, ASK = "accept", "ask"  # quick-reply payload prefixes: "accept:{public_token}"
+
+
+def _pay_url_example() -> str:
+    return f"{settings.public_base_url.rstrip('/')}/pay/"
+
+
+def definitions(sample_pdf_handle: str) -> list[dict]:
+    """Payloads for POST /{WABA_ID}/message_templates. `sample_pdf_handle` comes from Meta's resumable
+    upload API; it is required as the example for DOCUMENT headers."""
+    pay = _pay_url_example()
+    lang = settings.wa_template_lang
+    doc_header = {"type": "HEADER", "format": "DOCUMENT", "example": {"header_handle": [sample_pdf_handle]}}
+    pay_button = {"type": "URL", "text": "Pay via UPI", "url": pay + "{{1}}", "example": [pay + "k3J9xQ2mN8pL"]}
+    accept_ask = [{"type": "QUICK_REPLY", "text": "Accept"}, {"type": "QUICK_REPLY", "text": "Question"}]
+    return [
+        {
+            "name": QUOTE_SENT, "language": lang, "category": "UTILITY",
+            "components": [
+                doc_header,
+                {"type": "BODY",
+                 "text": "Hello {{1}}, {{2}} has sent you quotation {{3}} for a total of ₹{{4}}. "
+                         "The quotation PDF is attached above. Tap Accept to approve it, or Question to ask something.",
+                 "example": {"body_text": [["Mr. Patil", "Sharma Interiors", "Q/26-27/0001", "1,25,000"]]}},
+                {"type": "BUTTONS", "buttons": accept_ask + [pay_button]},
+            ],
+        },
+        {
+            "name": QUOTE_UPDATE, "language": lang, "category": "UTILITY",
+            "components": [
+                {"type": "BODY",
+                 "text": "Update on your quotation {{1}}: {{2}}. Reply to this message to continue.",
+                 "example": {"body_text": [["Q/26-27/0001", "Mr. Patil accepted the quotation"]]}},
+            ],
+        },
+        {
+            "name": QUOTE_REMINDER, "language": lang, "category": "UTILITY",
+            "components": [
+                {"type": "BODY",
+                 "text": "Hello {{1}}, this is a reminder about quotation {{2}} from {{3}} for ₹{{4}}. "
+                         "Tap Accept to approve it, or Question to ask something.",
+                 "example": {"body_text": [["Mr. Patil", "Q/26-27/0001", "Sharma Interiors", "1,25,000"]]}},
+                {"type": "BUTTONS", "buttons": accept_ask},
+            ],
+        },
+        {
+            "name": PAYMENT_REMINDER, "language": lang, "category": "UTILITY",
+            "components": [
+                {"type": "BODY",
+                 "text": "Hello {{1}}, a payment of ₹{{2}} is due to {{3}} for {{4}}. Tap below to pay via UPI.",
+                 "example": {"body_text": [["Mr. Patil", "50,000", "Sharma Interiors", "invoice INV/26-27/0001"]]}},
+                {"type": "BUTTONS", "buttons": [pay_button]},
+            ],
+        },
+        {
+            "name": INVOICE_MILESTONE, "language": lang, "category": "UTILITY",
+            "components": [
+                doc_header,
+                {"type": "BODY",
+                 "text": "Hello {{1}}, {{2}} has sent you invoice {{3}} for ₹{{4}} ({{5}}). "
+                         "The invoice PDF is attached above.",
+                 "example": {"body_text": [["Mr. Patil", "Sharma Interiors", "INV/26-27/0001", "50,000",
+                                            "40% advance"]]}},
+                {"type": "BUTTONS", "buttons": [pay_button]},
+            ],
+        },
+    ]
+
+
+def param(text: object, limit: int = 60) -> dict:
+    """Template text parameter. Meta rejects newlines/tabs and >4 consecutive spaces in variables."""
+    clean = re.sub(r"\s+", " ", str(text or "-")).strip() or "-"
+    return {"type": "text", "text": clean[:limit]}
+
+
+def quote_sent_components(
+    media_id: str, filename: str, customer: str, business: str, number: str, total: str, token: str
+) -> list[dict]:
+    return [
+        {"type": "header", "parameters": [{"type": "document", "document": {"id": media_id, "filename": filename}}]},
+        {"type": "body", "parameters": [param(customer), param(business), param(number), param(total)]},
+        {"type": "button", "sub_type": "quick_reply", "index": "0",
+         "parameters": [{"type": "payload", "payload": f"{ACCEPT}:{token}"}]},
+        {"type": "button", "sub_type": "quick_reply", "index": "1",
+         "parameters": [{"type": "payload", "payload": f"{ASK}:{token}"}]},
+        {"type": "button", "sub_type": "url", "index": "2", "parameters": [{"type": "text", "text": token}]},
+    ]
+
+
+def quote_update_components(number: str, update: str) -> list[dict]:
+    return [{"type": "body", "parameters": [param(number), param(update, 200)]}]

@@ -1,5 +1,12 @@
 from datetime import date
 from decimal import Decimal as D
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+
+from app.payments.upi import payable_amount, upi_uri, valid_vpa
+from app.pipeline.phone import looks_like_phone_only, normalize_in_phone
+from app.pipeline.states import state_code
 
 from app.pipeline.gst import compute_totals, financial_year
 from app.pipeline.units import compute_quantity, normalize_uom
@@ -100,3 +107,70 @@ def test_inr_grouping():
     assert inr("1234567.5") == "12,34,567.50"
     assert inr("999") == "999.00"
     assert inr("100000") == "1,00,000.00"
+
+
+
+def test_financial_year_uses_indian_date():
+    from datetime import datetime, timezone
+
+    # 31 Mar 2027 20:00 UTC is already 1 Apr 2027 in India -> new FY
+    assert financial_year(datetime(2027, 3, 31, 20, 0, tzinfo=timezone.utc)) == "27-28"
+    assert financial_year(datetime(2027, 3, 31, 18, 0, tzinfo=timezone.utc)) == "26-27"
+
+
+# ---------- place of supply ----------
+@pytest.mark.parametrize("name,code", [
+    ("Goa", "30"), ("goa", "30"), ("Maharashtra", "27"), ("maharashtr", "27"), ("MH", "27"),
+    ("Karnatak", "29"), ("Tamil Nadu", "33"), ("tamilnadu", "33"), ("Orissa", "21"), ("New Delhi", "07"),
+    ("Daman", "26"), ("Telangana", "36"), ("27", "27"), (None, None), ("", None), ("Atlantis", None),
+    ("ka", "29"), ("xy", None),
+])
+def test_state_code(name, code):
+    assert state_code(name) == code
+
+
+def test_site_in_goa_is_igst_for_pune_contractor():
+    lines = [{"amount": "10000", "gst_rate": "18"}]
+    t = compute_totals(lines, "27", state_code("Goa"), "regular")
+    assert t.inter_state and t.igst == D("1800.00") and t.cgst == 0
+
+
+# ---------- phone numbers ----------
+@pytest.mark.parametrize("raw,out", [
+    ("9876543210", "919876543210"), ("+91 98765 43210", "919876543210"), ("098765-43210", "919876543210"),
+    ("919876543210", "919876543210"), ("(+91) 98765.43210", "919876543210"),
+    ("1234567890", None), ("02012345678", None), ("98765", None), ("", None), (None, None),
+])
+def test_normalize_in_phone(raw, out):
+    assert normalize_in_phone(raw) == out
+
+
+def test_phone_only_message():
+    assert looks_like_phone_only(" 98765 43210 ") == "919876543210"
+    assert looks_like_phone_only("customer 9876543210") is None
+    assert looks_like_phone_only("teen khidki") is None
+
+
+# ---------- UPI ----------
+@pytest.mark.parametrize("total,pct,out", [
+    ("30867", None, "30867"), ("30867", "40", "12347"), ("30867", "0", "30867"), ("30867", "100", "30867"),
+    ("100001", "50", "50001"),  # 50000.5 rounds half-up to the rupee
+])
+def test_payable_amount(total, pct, out):
+    assert payable_amount(D(total), D(pct) if pct else None) == D(out)
+
+
+def test_upi_uri_fields_are_encoded():
+    uri = upi_uri("shree.ganesh@okicici", "Shree Ganesh Interiors & Fabrication", D("12347"), "Quote Q/26-27/0001")
+    assert uri.startswith("upi://pay?")
+    q = {k: v[0] for k, v in parse_qs(urlparse(uri).query).items()}
+    assert q == {"pa": "shree.ganesh@okicici", "pn": "Shree Ganesh Interiors & Fabrication", "am": "12347.00",
+                 "cu": "INR", "tn": "Quote Q/26-27/0001"}
+
+
+@pytest.mark.parametrize("vpa,ok", [
+    ("test@upi", True), ("shree.ganesh-1@okicici", True), ("9876543210@ybl", True),
+    ("no-at-sign", False), ("a@", False), ("@upi", False), (None, False), ("x y@upi", False),
+])
+def test_valid_vpa(vpa, ok):
+    assert valid_vpa(vpa) is ok

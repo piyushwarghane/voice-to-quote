@@ -30,6 +30,7 @@ Rules:
 - If something is unclear (which material, how many, which room), add a short Hinglish question
   to `ambiguities` instead of guessing.
 - When an item clearly is one of the contractor's rate-card items, use that exact name as `description`.
+- `site_state`: the Indian state the site is in, only if said or obvious from the place named; else null.
 """
 
 REPLY_SYSTEM = """A contractor is reviewing a draft quote on WhatsApp and has replied. Decide what the reply means.

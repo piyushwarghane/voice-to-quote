@@ -1,31 +1,46 @@
 """Branded quotation PDF (fpdf2, pure Python).
 
-Uses built-in Helvetica, which only covers Latin-1: '₹' is printed as 'Rs.' and other non-Latin
-text is replaced. To print Hindi/Marathi, add a Noto Sans Devanagari TTF with `pdf.add_font(...)`
-and enable `pdf.set_text_shaping(True)` (needs `uharfbuzz`).
+Fonts are vendored in ./fonts (SIL OFL, see fonts/OFL.txt): Noto Sans for Latin text and the ₹ sign,
+Noto Sans Devanagari as a fallback for Hindi/Marathi names and addresses. Devanagari needs text
+shaping (conjuncts, matras), which fpdf2 does with `uharfbuzz`.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fpdf import FPDF
 
 from app.models import Contractor, Quote
-from app.pipeline.gst import Totals
+from app.pipeline.gst import IST, Totals
+from app.pipeline.states import state_name
 from app.pipeline.words import amount_in_words, inr
 from app.readback import dims_text, fmt_qty
 
 
+FONT = "Noto"
+FONT_DIR = Path(__file__).resolve().parent / "fonts"
+
+
 def _t(s) -> str:
-    return str(s or "").replace("₹", "Rs.").replace("×", "x").encode("latin-1", "replace").decode("latin-1")
+    return str(s or "")
 
 
 class _PDF(FPDF):
     footer_text = ""
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.add_font(FONT, "", FONT_DIR / "NotoSans-Regular.ttf")
+        self.add_font(FONT, "B", FONT_DIR / "NotoSans-Bold.ttf")
+        self.add_font(FONT, "I", FONT_DIR / "NotoSans-Italic.ttf")
+        self.add_font("NotoDeva", "", FONT_DIR / "NotoSansDevanagari-Regular.ttf")
+        self.add_font("NotoDeva", "B", FONT_DIR / "NotoSansDevanagari-Bold.ttf")
+        self.set_fallback_fonts(["NotoDeva"], exact_match=False)  # Devanagari has no italic
+        self.set_text_shaping(True)
+
     def footer(self):
         self.set_y(-12)
-        self.set_font("Helvetica", "I", 8)
+        self.set_font(FONT, "I", 8)
         self.set_text_color(120)
         self.cell(0, 6, _t(self.footer_text), align="C")
 
@@ -38,9 +53,9 @@ def render_quote_pdf(contractor: Contractor, quote: Quote, totals: Totals, out_d
     w = pdf.epw
 
     # Header
-    pdf.set_font("Helvetica", "B", 16)
+    pdf.set_font(FONT, "B", 16)
     pdf.cell(w, 8, _t(contractor.business_name), new_x="LMARGIN", new_y="NEXT")
-    pdf.set_font("Helvetica", "", 9)
+    pdf.set_font(FONT, "", 9)
     if contractor.address:
         pdf.multi_cell(w, 4.5, _t(contractor.address), new_x="LMARGIN", new_y="NEXT")
     meta = [f"Phone: +{contractor.wa_phone}"]
@@ -50,30 +65,36 @@ def render_quote_pdf(contractor: Contractor, quote: Quote, totals: Totals, out_d
     pdf.ln(3)
 
     title = "QUOTATION" if totals.doc_type == "tax_invoice" else "QUOTATION (Bill of Supply)"
-    pdf.set_font("Helvetica", "B", 13)
+    pdf.set_font(FONT, "B", 13)
     pdf.cell(w, 8, title, align="C", new_x="LMARGIN", new_y="NEXT")
 
-    pdf.set_font("Helvetica", "", 9.5)
-    date = (quote.updated_at or datetime.now()).strftime("%d-%m-%Y")
+    pdf.set_font(FONT, "", 9.5)
+    stamp = quote.updated_at or datetime.now(timezone.utc)
+    stamp = stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)  # SQLite returns naive UTC
+    date = stamp.astimezone(IST).strftime("%d-%m-%Y")
     pdf.cell(w / 2, 5, _t(f"To: {quote.customer_name or '-'}"))
     pdf.cell(w / 2, 5, _t(f"Quote No: {quote.number}"), align="R", new_x="LMARGIN", new_y="NEXT")
     pdf.cell(w / 2, 5, _t(f"Site: {quote.site_address or '-'}"))
     pdf.cell(w / 2, 5, f"Date: {date}", align="R", new_x="LMARGIN", new_y="NEXT")
     if quote.customer_phone:
         pdf.cell(w, 5, _t(f"Phone: {quote.customer_phone}"), new_x="LMARGIN", new_y="NEXT")
+    # Place of supply with state name + code (Rule 46; required for inter-state supplies)
+    pos = quote.site_state_code or contractor.state_code
+    if state_name(pos):
+        pdf.cell(w, 5, _t(f"Place of supply: {state_name(pos)} ({pos})"), new_x="LMARGIN", new_y="NEXT")
     pdf.ln(3)
 
     # Items table
     cols = [("#", 8), ("Description", 72), ("HSN/SAC", 18), ("Qty", 18), ("Unit", 17), ("Rate", 22), ("GST%", 12), ("Amount", 24)]
     scale = w / sum(c[1] for c in cols)
     cols = [(n, cw * scale) for n, cw in cols]
-    pdf.set_font("Helvetica", "B", 9)
+    pdf.set_font(FONT, "B", 9)
     pdf.set_fill_color(235, 240, 248)
     for name, cw in cols:
         pdf.cell(cw, 7, name, border=1, fill=True, align="C")
     pdf.ln()
 
-    pdf.set_font("Helvetica", "", 9)
+    pdf.set_font(FONT, "", 9)
     for i, ln in enumerate(l for l in quote.lines if l.get("amount") is not None):
         desc = ln["description"]
         size = dims_text(ln.get("dims"))
@@ -106,9 +127,9 @@ def render_quote_pdf(contractor: Contractor, quote: Quote, totals: Totals, out_d
     label_w, val_w = w * 0.75, w * 0.25
 
     def total_row(label: str, value, bold: bool = False):
-        pdf.set_font("Helvetica", "B" if bold else "", 10 if bold else 9.5)
+        pdf.set_font(FONT, "B" if bold else "", 10 if bold else 9.5)
         pdf.cell(label_w, 6, _t(label), align="R")
-        pdf.cell(val_w, 6, _t(f"Rs. {inr(value)}"), align="R", new_x="LMARGIN", new_y="NEXT")
+        pdf.cell(val_w, 6, f"₹ {inr(value)}", align="R", new_x="LMARGIN", new_y="NEXT")
 
     total_row("Taxable value", totals.subtotal)
     for s in totals.slabs:
@@ -123,7 +144,7 @@ def render_quote_pdf(contractor: Contractor, quote: Quote, totals: Totals, out_d
     total_row("Grand Total", totals.grand_total, bold=True)
 
     pdf.ln(2)
-    pdf.set_font("Helvetica", "I", 9)
+    pdf.set_font(FONT, "I", 9)
     pdf.multi_cell(w, 5, _t(amount_in_words(totals.grand_total)), new_x="LMARGIN", new_y="NEXT")
     if totals.doc_type == "bill_of_supply":
         pdf.multi_cell(w, 5, "Composition taxable person / unregistered supplier, not eligible to collect tax on supplies.",
@@ -131,9 +152,9 @@ def render_quote_pdf(contractor: Contractor, quote: Quote, totals: Totals, out_d
 
     # Terms + payment
     pdf.ln(4)
-    pdf.set_font("Helvetica", "B", 9.5)
+    pdf.set_font(FONT, "B", 9.5)
     pdf.cell(w, 5, "Terms", new_x="LMARGIN", new_y="NEXT")
-    pdf.set_font("Helvetica", "", 9)
+    pdf.set_font(FONT, "", 9)
     terms = ["Quotation valid for 15 days.", "Measurements are approximate; final bill as per actual work."]
     if contractor.upi_vpa:
         terms.append(f"Payments by UPI to: {contractor.upi_vpa}")
@@ -141,7 +162,7 @@ def render_quote_pdf(contractor: Contractor, quote: Quote, totals: Totals, out_d
         pdf.multi_cell(w, 5, _t(f"- {t}"), new_x="LMARGIN", new_y="NEXT")
 
     pdf.ln(10)
-    pdf.set_font("Helvetica", "B", 9.5)
+    pdf.set_font(FONT, "B", 9.5)
     pdf.cell(w, 5, _t(f"For {contractor.business_name}"), align="R", new_x="LMARGIN", new_y="NEXT")
 
     out_dir.mkdir(parents=True, exist_ok=True)

@@ -2,9 +2,11 @@
 
 A contractor sends a Hinglish or Marathi voice note and site photos on WhatsApp and gets back a priced GST quotation built from their own rate card.
 
-**Phase 1 (this code):** WhatsApp in → speech-to-text → Claude pulls out the line items → items matched to the rate card → read-back for the contractor to confirm or correct → numbered GST PDF sent back to the contractor.
+**Phase 1:** WhatsApp in → speech-to-text → Claude pulls out the line items → items matched to the rate card → read-back for the contractor to confirm or correct → numbered GST PDF sent back to the contractor.
 
-Coming next (see the plan): sending to the customer through templates with a UPI link, paper bill → invoice, follow-ups and milestone invoices, and a dashboard.
+**Phase 2:** the contractor taps **📤 Customer ko bhejo** → the customer gets the PDF as a `quote_sent` template with **Accept** / **Question** buttons and a **Pay via UPI** link (`/pay/{token}`: UPI deep link + QR to the contractor's own VPA, optional advance %) → delivery/read statuses tracked → the contractor is pinged on accept, and customer questions are relayed. Place of supply follows the site's state (IGST when it differs). PDF uses Noto Sans + Noto Sans Devanagari with the ₹ sign.
+
+Coming next (see the plan): paper bill → invoice, follow-ups and milestone invoices, and a dashboard.
 
 ## How it works
 
@@ -62,15 +64,24 @@ uvicorn app.main:app --reload
    curl -X PUT localhost:8000/admin/contractors/91XXXXXXXXXX/rate-card -H "X-Admin-Token: change-me-admin" \
      -F file=@samples/rate_card_demo.csv
    ```
+   Optional: `"advance_percent": 40` makes the customer's pay page ask for 40% of the total.
 4. Send a voice note to the test number.
+5. **Customer sending (Phase 2):** subscribe the webhook to `messages` (statuses arrive on the same field). Set `PUBLIC_BASE_URL` to your public https URL, plus `WA_WABA_ID` and `WA_APP_ID`, then submit the templates. Approval takes hours to days, so do this early:
+   ```bash
+   python -m scripts.create_templates --dry-run   # review the payloads
+   python -m scripts.create_templates             # submit
+   python -m scripts.create_templates --status    # check approval
+   ```
+   The pay-button URL is baked into the approved template. If `PUBLIC_BASE_URL` changes, the templates must be resubmitted.
 
 Install **ffmpeg** for voice notes longer than about 25 seconds. The Docker image already includes it.
 
 ## Deploy
 `docker compose up --build` runs the app with Postgres. For production, use Railway, Render or Fly.io in an Indian region, or AWS `ap-south-1`. Set `WA_APP_SECRET` so webhook signatures are checked, and use a permanent System User token for WhatsApp.
 
-## Known limits of Phase 1
-- The PDF uses Helvetica: `₹` is printed as `Rs.` and Devanagari text is not rendered yet (fix: Noto font + text shaping).
+## Known limits
+- The UPI link pays the contractor's VPA directly. Payment is not confirmed automatically; that needs Razorpay/Cashfree payment links (plan v2). Some UPI apps warn on, or cap, P2P intents with a pre-filled amount.
+- Customer-facing templates are in English (`WA_TEMPLATE_LANG=en`). Add `hi`/`mr` variants once the English ones are approved.
 - Background work runs in FastAPI `BackgroundTasks` and is lost if the server restarts mid-job. Move it to a job queue before going live.
 - Tables are created with `create_all`. Add Alembic migrations before the schema changes in production.
 - GST rules need review by a chartered accountant. Each rate-card row carries its own GST rate.

@@ -3,14 +3,15 @@
 import hashlib
 import hmac
 import json
+import re
 from decimal import Decimal as D
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from app.conversation import Conversation, Inbound
+from app.conversation import Conversation, Inbound, StatusUpdate
 from app.db import SessionLocal
-from app.models import Quote
+from app.models import Contractor, OutboundMessage, Quote
 from app.pipeline.match import match_item
 from app.pipeline.pricing import price_extraction
 from app.pipeline.schemas import Extraction, ReplyDecision
@@ -20,27 +21,48 @@ from tests.conftest import PHONE, dims, item
 class FakeWA:
     def __init__(self):
         self.sent: list[tuple[str, object]] = []
+        self.log: list[tuple[str, str, object]] = []  # (to, kind, payload)
+        self.fail_templates = False
+
+    def _rec(self, to, kind, obj):
+        self.sent.append((kind, obj))
+        self.log.append((to, kind, obj))
+
+    def to(self, phone):
+        return [(k, o) for t, k, o in self.log if t == phone and k != "pdf"]
 
     async def send_text(self, to, text):
-        self.sent.append(("text", text))
+        self._rec(to, "text", text)
 
-    async def send_buttons(self, to, body, buttons):
-        self.sent.append(("buttons", (body, buttons)))
+    async def send_buttons(self, to, body, buttons, document=None):
+        self._rec(to, "buttons", (body, buttons))
+        if document is not None:
+            self.log.append((to, "pdf", Path(document)))
 
     async def send_document(self, to, path, caption=""):
-        self.sent.append(("document", Path(path)))
+        self._rec(to, "document", Path(path))
+
+    async def upload_media(self, path, mime="application/pdf"):
+        return "media-1"
+
+    async def send_template(self, to, name, language, components):
+        if self.fail_templates:
+            raise RuntimeError("131026 message undeliverable")
+        self._rec(to, "template", (name, components))
+        return f"wamid.out-{len(self.log)}"
 
     async def download_media(self, media_id):
         return b"\xff\xd8fakejpeg", "image/jpeg"
 
 
-def window_extraction(count=3, rate_override=None, with_unknown=False) -> Extraction:
+def window_extraction(count=3, rate_override=None, with_unknown=False, customer_phone=None,
+                      site_state=None) -> Extraction:
     items = [item(raw_text="teen khidki dedh by sava meter aluminium", description="Aluminium sliding window",
                   material=None, count=count, dims=dims(1.5, 1.2, "m"), rate_override=rate_override)]
     if with_unknown:
         items.append(item(raw_text="ek jacuzzi", description="Jacuzzi bathtub", count=1))
-    return Extraction(customer_name="Mr. Patil", customer_phone=None, site_address="Baner, Pune",
-                      items=items, ambiguities=[])
+    return Extraction(customer_name="Mr. Patil", customer_phone=customer_phone, site_address="Baner, Pune",
+                      site_state=site_state, items=items, ambiguities=[])
 
 
 class FakeLLM:
@@ -141,6 +163,206 @@ async def test_unregistered_number():
     assert "registered" in wa.sent[-1][1]
 
 
+# ---------- Phase 2: sending to the customer ----------
+CUST = "919876543210"
+
+
+async def _confirmed_with_phone(advance=None, upi="test@upi"):
+    """Draft with a customer number, then the contractor confirms. Returns (wa, convo, quote_id)."""
+    with SessionLocal() as db:
+        c = db.query(Contractor).one()
+        c.advance_percent, c.upi_vpa = (D(advance) if advance else None), upi
+        db.commit()
+    llm = FakeLLM(window_extraction(customer_phone="98765 43210"),
+                  [ReplyDecision(intent="confirm", updated=None, reply_text=None)])
+    wa, convo = make(llm)
+    await convo.handle(Inbound("m1", PHONE, "text", text="teen khidki, customer 98765 43210"))
+    await convo.handle(Inbound("m2", PHONE, "text", text="haan"))
+    with SessionLocal() as db:
+        return wa, convo, db.query(Quote).one().id
+
+
+def _quote(qid) -> Quote:
+    with SessionLocal() as db:
+        return db.get(Quote, qid)
+
+
+async def test_confirm_offers_send_and_nothing_reaches_customer_without_tap(contractor):
+    wa, convo, qid = await _confirmed_with_phone()
+    kind, (body, buttons) = wa.sent[-1]
+    assert kind == "buttons" and "+919876543210" in body
+    assert buttons[0][0] == f"send:{qid}"
+    assert wa.log[-1][1] == "pdf" and wa.log[-1][2].exists()  # PDF rides on the same message
+    assert wa.to(CUST) == []  # confirmed is not sent
+    q = _quote(qid)
+    assert q.status == "confirmed" and q.public_token and q.grand_total == D("30867")
+
+    await convo.handle(Inbound("m3", PHONE, "button", button_id=f"send:{qid}"))
+    [(kind, (name, comps))] = wa.to(CUST)
+    assert kind == "template" and name == "quote_sent"
+    q = _quote(qid)
+    body = [p["text"] for c in comps if c["type"] == "body" for p in c["parameters"]]
+    assert body == ["Mr. Patil", "Test Interiors", q.number, "30,867"]
+    payloads = [c["parameters"][0] for c in comps if c["type"] == "button"]
+    assert payloads == [{"type": "payload", "payload": f"accept:{q.public_token}"},
+                        {"type": "payload", "payload": f"ask:{q.public_token}"},
+                        {"type": "text", "text": q.public_token}]
+    assert q.status == "sent" and q.sent_at
+    assert "bhej diya" in wa.sent[-1][1]
+    with SessionLocal() as db:
+        assert db.query(OutboundMessage).one().template == "quote_sent"
+
+    await convo.handle(Inbound("m4", PHONE, "button", button_id=f"send:{qid}"))  # double tap
+    assert len(wa.to(CUST)) == 1 and "pehle hi" in wa.sent[-1][1]
+
+
+async def test_customer_accept_pings_contractor_and_gets_advance_link(contractor):
+    wa, convo, qid = await _confirmed_with_phone(advance="40")
+    await convo.handle(Inbound("m3", PHONE, "button", button_id=f"send:{qid}"))
+    token = _quote(qid).public_token
+
+    await convo.handle(Inbound("c1", CUST, "button", button_id=f"accept:{token}"))
+    q = _quote(qid)
+    assert q.status == "accepted" and q.accepted_at and q.viewed_at
+    kind, reply = wa.to(CUST)[-1]
+    assert kind == "text" and "₹12,347" in reply and f"/pay/{token}" in reply  # 40% of 30,867
+    assert "accept kar liya" in wa.to(PHONE)[-1][1]
+
+    await convo.handle(Inbound("c2", CUST, "button", button_id=f"accept:{token}"))
+    assert "pehle hi accept" in wa.to(CUST)[-1][1]
+
+
+async def test_accept_from_another_number_is_ignored(contractor):
+    wa, convo, qid = await _confirmed_with_phone()
+    await convo.handle(Inbound("m3", PHONE, "button", button_id=f"send:{qid}"))
+    token = _quote(qid).public_token
+    await convo.handle(Inbound("x1", "919000000001", "button", button_id=f"accept:{token}"))
+    assert _quote(qid).status == "sent"
+    assert "active nahi" in wa.to("919000000001")[-1][1]
+
+
+async def test_customer_question_and_text_are_relayed(contractor):
+    wa, convo, qid = await _confirmed_with_phone()
+    await convo.handle(Inbound("m3", PHONE, "button", button_id=f"send:{qid}"))
+    token = _quote(qid).public_token
+    await convo.handle(Inbound("c1", CUST, "button", button_id=f"ask:{token}"))
+    assert "sawal" in wa.to(CUST)[-1][1].lower()
+    await convo.handle(Inbound("c2", CUST, "text", text="Window ka colour kaunsa hoga?"))
+    relay = wa.to(PHONE)[-1][1]
+    assert "Window ka colour" in relay and f"wa.me/{CUST}" in relay
+    assert _quote(qid).status == "sent"
+
+
+async def test_contractor_outside_24h_window_gets_template(contractor):
+    from datetime import datetime, timedelta, timezone
+
+    wa, convo, qid = await _confirmed_with_phone()
+    await convo.handle(Inbound("m3", PHONE, "button", button_id=f"send:{qid}"))
+    with SessionLocal() as db:
+        db.query(Contractor).one().last_inbound_at = datetime.now(timezone.utc) - timedelta(days=2)
+        db.commit()
+    await convo.handle(Inbound("c1", CUST, "button", button_id=f"accept:{_quote(qid).public_token}"))
+    kind, (name, comps) = wa.to(PHONE)[-1]
+    assert kind == "template" and name == "quote_update"
+    assert "\n" not in comps[0]["parameters"][1]["text"]
+
+
+async def test_statuses_mark_viewed_and_failure_reverts(contractor):
+    wa, convo, qid = await _confirmed_with_phone()
+    await convo.handle(Inbound("m3", PHONE, "button", button_id=f"send:{qid}"))
+    with SessionLocal() as db:
+        wamid = db.query(OutboundMessage).one().wa_message_id
+
+    await convo.handle_status(StatusUpdate(wamid, "read", CUST))
+    await convo.handle_status(StatusUpdate(wamid, "delivered", CUST))  # late, out of order
+    q = _quote(qid)
+    assert q.status == "viewed" and q.viewed_at
+    with SessionLocal() as db:
+        assert db.query(OutboundMessage).one().status == "read"
+
+    await convo.handle_status(StatusUpdate(wamid, "failed", CUST, "131026: Message undeliverable"))
+    assert "nahi pahuncha" in wa.to(PHONE)[-1][1]
+    with SessionLocal() as db:
+        assert db.query(OutboundMessage).one().status == "failed"
+
+
+async def test_failed_delivery_reverts_sent_quote_to_confirmed(contractor):
+    wa, convo, qid = await _confirmed_with_phone()
+    await convo.handle(Inbound("m3", PHONE, "button", button_id=f"send:{qid}"))
+    with SessionLocal() as db:
+        wamid = db.query(OutboundMessage).one().wa_message_id
+    await convo.handle_status(StatusUpdate(wamid, "failed", CUST, "131026: Message undeliverable"))
+    assert _quote(qid).status == "confirmed"  # contractor can fix the number and tap send again
+
+
+async def test_template_send_error_keeps_quote_confirmed(contractor):
+    wa, convo, qid = await _confirmed_with_phone()
+    wa.fail_templates = True
+    await convo.handle(Inbound("m3", PHONE, "button", button_id=f"send:{qid}"))
+    assert _quote(qid).status == "confirmed"
+    assert "bhej nahi paaya" in wa.sent[-1][1]
+
+
+async def test_number_after_confirm_then_send(contractor):
+    llm = FakeLLM(window_extraction(), [ReplyDecision(intent="confirm", updated=None, reply_text=None)])
+    wa, convo = make(llm)
+    await convo.handle(Inbound("m1", PHONE, "text", text="teen khidki"))
+    await convo.handle(Inbound("m2", PHONE, "text", text="haan"))
+    assert wa.sent[-1][0] == "document"  # no number yet: PDF + ask for the number
+    await convo.handle(Inbound("m3", PHONE, "contact", text="919876543210"))
+    kind, (body, buttons) = wa.sent[-1]
+    assert kind == "buttons" and buttons[0][0].startswith("send:") and "+919876543210" in body
+    await convo.handle(Inbound("m4", PHONE, "text", text="98765 43210"))  # typed number works too
+    assert wa.sent[-1][0] == "buttons"
+    assert len(llm.extract_calls) == 1  # neither started a new quote
+
+
+async def test_site_in_other_state_reads_back_igst(contractor):
+    wa, convo = make(FakeLLM(window_extraction(site_state="Goa")))
+    await convo.handle(Inbound("m1", PHONE, "text", text="Panaji site, teen khidki"))
+    body = wa.sent[-1][1][0]
+    assert "IGST (Goa)" in body and "CGST" not in body
+    assert _quote(1).site_state_code == "30"
+
+
+async def test_unknown_site_state_is_a_question(contractor):
+    wa, convo = make(FakeLLM(window_extraction(site_state="Atlantis")))
+    await convo.handle(Inbound("m1", PHONE, "text", text="teen khidki"))
+    assert wa.sent[-1][0] == "text" and "Atlantis" in wa.sent[-1][1]
+
+
+async def test_pay_page_and_pdf_link(contractor):
+    from app import main
+
+    wa, convo, qid = await _confirmed_with_phone(advance="40")
+    token = _quote(qid).public_token
+    main.app.state.conversation = convo
+    with TestClient(main.app) as client:
+        r = client.get(f"/pay/{token}")
+        assert r.status_code == 200
+        assert "upi://pay?pa=test@upi" in r.text and "am=12347.00" in r.text and "<svg" in r.text
+        r = client.get(f"/q/{token}.pdf")
+        assert r.status_code == 200 and r.content.startswith(b"%PDF")
+        assert client.get("/pay/nope").status_code == 404
+
+
+def test_webhook_parses_statuses_and_contacts():
+    from app import main
+
+    payload = {"entry": [{"changes": [{"value": {
+        "statuses": [{"id": "wamid.X", "status": "failed", "recipient_id": CUST,
+                      "errors": [{"code": 131026, "title": "Message undeliverable"}]}],
+        "messages": [{"id": "wamid.c", "from": PHONE, "type": "contacts",
+                      "contacts": [{"name": {"formatted_name": "Patil"},
+                                    "phones": [{"phone": "+91 98765 43210", "wa_id": CUST}]}]}],
+    }}]}]}
+    [st] = main.parse_statuses(payload)
+    assert (st.wa_message_id, st.status, st.recipient, st.error) == (
+        "wamid.X", "failed", CUST, "131026: Message undeliverable")
+    [msg] = main.parse_messages(payload)
+    assert msg.kind == "contact" and msg.text == CUST
+
+
 # ---------- HTTP layer ----------
 def test_webhook_verify_dedupe_and_admin(contractor, monkeypatch):
     from app import main
@@ -170,3 +392,17 @@ def test_webhook_verify_dedupe_and_admin(contractor, monkeypatch):
                        files={"file": ("rc.csv", csv, "text/csv")})
         assert r.json() == {"items": 1}
         assert client.get(f"/admin/contractors/{PHONE}/rate-card", headers={"X-Admin-Token": "nope"}).status_code == 401
+
+
+async def test_pdf_renders_devanagari_and_rupee(contractor):
+    """Marathi/Hindi names and the ₹ sign must not be replaced with '?' in the PDF."""
+    marathi = window_extraction()
+    marathi.customer_name = "श्री. पाटील"
+    marathi.site_address = "बाणेर, पुणे"
+    llm = FakeLLM(marathi, [ReplyDecision(intent="confirm", updated=None, reply_text=None)])
+    wa, convo = make(llm)
+    await convo.handle(Inbound("m1", PHONE, "text", text="teen khidki"))
+    await convo.handle(Inbound("m2", PHONE, "text", text="haan"))
+    pdf = wa.sent[-1][1].read_bytes()
+    fonts = set(re.findall(rb"/BaseFont /[A-Z]+\+(\w+)", pdf))
+    assert {b"NotoSans", b"NotoSansDevanagari"} <= fonts

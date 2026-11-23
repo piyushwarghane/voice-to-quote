@@ -16,6 +16,12 @@ class Settings(BaseSettings):
     wa_verify_token: str = "change-me"
     wa_app_secret: str = ""  # used to verify X-Hub-Signature-256; leave empty only in local dev
     wa_api_version: str = "v23.0"
+    wa_waba_id: str = ""  # WhatsApp Business Account id; only scripts/create_templates.py needs it
+    wa_app_id: str = ""  # Meta app id; for the resumable upload of the template's sample PDF
+    wa_template_lang: str = "en"  # language code the customer templates were approved under
+
+    # Public https base for customer links (pay page, PDF). Must match the URL in the approved template.
+    public_base_url: str = "http://localhost:8000"
 
     # Speech-to-text (Sarvam)
     sarvam_api_key: str = ""

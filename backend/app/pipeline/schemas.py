@@ -36,6 +36,9 @@ class Extraction(BaseModel):
     customer_name: str | None
     customer_phone: str | None = Field(description="Digits only, if said")
     site_address: str | None
+    site_state: str | None = Field(
+        description="Indian state of the site if said or obvious from the city (e.g. 'Panaji' -> 'Goa'), else null"
+    )
     items: list[ExtractedItem]
     ambiguities: list[str] = Field(
         description="Questions for the contractor about anything unclear or conflicting, in short Hinglish"

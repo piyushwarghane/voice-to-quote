@@ -9,9 +9,11 @@ Rules encoded (have a CA review before launch):
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 
 TWO = Decimal("0.01")
+IST = timezone(timedelta(hours=5, minutes=30))  # document dates and FY boundaries are Indian dates
 
 
 def _q(x: Decimal) -> Decimal:
@@ -94,6 +96,8 @@ def compute_totals(
 
 
 def financial_year(dt) -> str:
-    """Indian FY label, e.g. 2026-11-24 -> '26-27'."""
+    """Indian FY label, e.g. 2026-11-24 -> '26-27'. Aware datetimes are converted to IST first."""
+    if getattr(dt, "tzinfo", None) is not None:
+        dt = dt.astimezone(IST)
     start = dt.year if dt.month >= 4 else dt.year - 1
     return f"{start % 100:02d}-{(start + 1) % 100:02d}"

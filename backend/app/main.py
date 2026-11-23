@@ -1,19 +1,24 @@
 import hashlib
 import hmac
+import html
 import json
 import logging
 from contextlib import asynccontextmanager
+from decimal import Decimal
+from pathlib import Path
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request, UploadFile
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
-from app.conversation import Conversation, Inbound
+from app.conversation import Conversation, Inbound, StatusUpdate
 from app.db import SessionLocal, init_db
-from app.models import Contractor, InboundMessage, RateItem
+from app.models import Contractor, InboundMessage, Quote, RateItem
+from app.payments.upi import payable_amount, qr_svg, upi_uri, valid_vpa
+from app.pipeline.words import inr
 from app.ratecard import RateCardError, parse_rate_card_csv
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -83,8 +88,23 @@ def parse_messages(payload: dict) -> list[Inbound]:
                     out.append(Inbound(kind="button", button_id=m["interactive"]["button_reply"]["id"], **base))
                 elif t == "button":
                     out.append(Inbound(kind="button", button_id=m["button"].get("payload"), **base))
+                elif t == "contacts":
+                    phones = [p for ct in m.get("contacts", []) for p in ct.get("phones", [])]
+                    first = next((p.get("wa_id") or p.get("phone") for p in phones if p.get("wa_id") or p.get("phone")), None)
+                    out.append(Inbound(kind="contact", text=first, **base))
                 else:
                     out.append(Inbound(kind="other", **base))
+    return out
+
+
+def parse_statuses(payload: dict) -> list[StatusUpdate]:
+    out: list[StatusUpdate] = []
+    for entry in payload.get("entry", []):
+        for change in entry.get("changes", []):
+            for st in change.get("value", {}).get("statuses", []) or []:
+                errs = st.get("errors") or []
+                err = "; ".join(f"{e.get('code')}: {e.get('title') or e.get('message')}" for e in errs) or None
+                out.append(StatusUpdate(st["id"], st.get("status", ""), st.get("recipient_id", ""), err))
     return out
 
 
@@ -109,7 +129,66 @@ async def receive_webhook(
     for msg in parse_messages(payload):
         if _first_time(msg):  # Meta retries webhooks; process each message once
             background.add_task(conversation.handle, msg)
+    for st in parse_statuses(payload):  # idempotent: statuses only move forward
+        background.add_task(conversation.handle_status, st)
     return {"ok": True}  # must answer fast; the work runs after the response
+
+
+# ---------------- Customer-facing pages (linked from the quote_sent template) ----------------
+def _quote_by_token(db, token: str) -> tuple[Quote, Contractor]:
+    q = db.scalar(select(Quote).where(Quote.public_token == token)) if token else None
+    if q is None or q.status in ("cancelled", "awaiting_confirm", "draft"):
+        raise HTTPException(404, "not found")
+    return q, db.get(Contractor, q.contractor_id)
+
+
+PAY_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Pay {biz}</title>
+<style>
+body{{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;background:#f4f6f9;color:#1c2430}}
+main{{max-width:420px;margin:0 auto;padding:24px 16px;text-align:center}}
+.card{{background:#fff;border-radius:14px;padding:20px;box-shadow:0 1px 4px rgba(0,0,0,.08)}}
+h1{{font-size:20px;margin:0 0 4px}} .muted{{color:#5b6675;font-size:14px}}
+.amt{{font-size:34px;font-weight:700;margin:14px 0 2px}}
+a.btn{{display:block;background:#0b7a47;color:#fff;text-decoration:none;padding:14px;border-radius:10px;
+font-weight:600;margin:18px 0 8px}} .qr svg{{width:220px;height:220px}}
+code{{background:#eef1f5;padding:2px 6px;border-radius:4px}}
+</style></head><body><main><div class="card">
+<h1>{biz}</h1><div class="muted">Quotation {number}</div>
+<div class="amt">₹{amount}</div><div class="muted">{label}</div>
+{pay}
+<p class="muted"><a href="{pdf}">Download quotation PDF</a></p>
+</div></main></body></html>"""
+
+
+@app.get("/pay/{token}", response_class=HTMLResponse)
+def pay_page(token: str):
+    with SessionLocal() as db:
+        q, c = _quote_by_token(db, token)
+        total = q.grand_total or Decimal("0")
+        amount = payable_amount(total, c.advance_percent)
+        label = f"Advance ({c.advance_percent.normalize():f}% of ₹{inr(total)})" if amount != total else "Total amount"
+        if valid_vpa(c.upi_vpa):
+            uri = upi_uri(c.upi_vpa, c.business_name, amount, f"Quote {q.number}")
+            pay = (f'<a class="btn" href="{html.escape(uri)}">Pay with any UPI app</a>'
+                   f'<div class="qr">{qr_svg(uri)}</div>'
+                   f'<p class="muted">Or scan with any UPI app. UPI ID: <code>{html.escape(c.upi_vpa)}</code></p>')
+        else:
+            pay = f'<p class="muted">Please contact {html.escape(c.business_name)} at +{c.wa_phone} for payment details.</p>'
+        return PAY_PAGE.format(
+            biz=html.escape(c.business_name), number=html.escape(q.number or ""), amount=inr(amount).removesuffix(".00"),
+            label=html.escape(label), pay=pay, pdf=f"/q/{html.escape(token)}.pdf",
+        )
+
+
+@app.get("/q/{token}.pdf")
+def quote_pdf(token: str):
+    with SessionLocal() as db:
+        q, _ = _quote_by_token(db, token)
+        path = Path(q.pdf_path or "")
+        if not path.exists():
+            raise HTTPException(404, "not found")
+        return FileResponse(path, media_type="application/pdf", filename=f"Quotation-{q.number.replace('/', '-')}.pdf")
 
 
 # ---------------- Admin (onboarding until the dashboard exists) ----------------
@@ -128,12 +207,17 @@ class ContractorIn(BaseModel):
     gst_scheme: str = "regular"
     upi_vpa: str | None = None
     language: str = "hinglish"
+    advance_percent: Decimal | None = None  # e.g. 40 -> the pay page asks for 40% of the total
 
 
 @app.post("/admin/contractors", dependencies=[Depends(require_admin)])
 def upsert_contractor(body: ContractorIn):
     if body.gst_scheme not in ("regular", "composition", "unregistered"):
         raise HTTPException(422, "gst_scheme must be regular | composition | unregistered")
+    if body.upi_vpa and not valid_vpa(body.upi_vpa):
+        raise HTTPException(422, "upi_vpa looks invalid (expected name@bank)")
+    if body.advance_percent is not None and not (0 < body.advance_percent < 100):
+        raise HTTPException(422, "advance_percent must be between 0 and 100")
     phone = body.wa_phone.lstrip("+").replace(" ", "")
     with SessionLocal() as db:
         c = db.scalar(select(Contractor).where(Contractor.wa_phone == phone)) or Contractor(wa_phone=phone)
