@@ -352,3 +352,16 @@ def test_public_pages_share_the_responsive_light_and_dark_style():
             assert "@media (prefers-color-scheme:dark)" in r.text  # dark mode follows the device
             assert 'class="nav"' in r.text and 'href="/privacy"' in r.text
             assert "<script" not in r.text and "fonts.googleapis" not in r.text  # nothing third-party
+
+
+def test_prod_compose_keeps_uploaded_files_on_the_backed_up_volume():
+    # backend/.env is copied from a laptop (DATA_DIR=./data); compose must point DATA_DIR at the volume,
+    # or files live in the container layer: lost on rebuild and missed by deploy/backup.sh.
+    from pathlib import Path
+
+    import yaml
+
+    compose = yaml.safe_load((Path(__file__).resolve().parents[2] / "docker-compose.prod.yml").read_text())
+    app = compose["services"]["app"]
+    data_dir = app["environment"]["DATA_DIR"]
+    assert f"appdata:{data_dir}" in app["volumes"]

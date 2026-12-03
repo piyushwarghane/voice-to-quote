@@ -23,7 +23,7 @@ Files: `docker-compose.prod.yml`, `deploy/Caddyfile`, `deploy/backup.sh`, `.env.
 | 7. Start | ✅ | All 4 containers up; `/health` ok; cert from Let's Encrypt (valid to 2027-03-03); `/privacy` live |
 | 8. Webhook | ✅ inbound | Meta delivers messages to `/webhook` (checked 2026-12-03). **Outbound blocked by Meta**, see below |
 | 9. First contractor | ✅ 2026-12-04 | Contractor id 1 "Enror" (owner's number), unregistered, state 27, 40% advance, demo rate card (11 items) |
-| 10. Backups | ❓ | Cron not checked yet |
+| 10. Backups | ✅ 2026-12-04 | ubuntu crontab `0 21 * * *` UTC (02:30 IST) → `backups/`, 14 days. First nightly run 2026-12-03 21:00 UTC ok (DB dump valid). Files archive was empty because `backend/.env` set `DATA_DIR=./data` outside the volume; compose now forces `DATA_DIR=/data` |
 
 **WhatsApp number:** +1 555-898-1806, display name "Mannchaha". A Meta-provided number in LIVE mode
 (TIER_250), not the sandbox test number. Move to an Indian number before the pilot.
@@ -122,8 +122,8 @@ cd voice-to-quote
    ```
    Check it has: `WA_ACCESS_TOKEN`, `WA_PHONE_NUMBER_ID`, `WA_APP_SECRET`, `WA_VERIFY_TOKEN`, `WA_WABA_ID`,
    `WA_APP_ID`, `ANTHROPIC_API_KEY`, `SARVAM_API_KEY`, `AUTH_SECRET`, `ADMIN_TOKEN`.
-   - The compose file overrides `DATABASE_URL`, `PUBLIC_BASE_URL` (`https://$DOMAIN`) and
-     `ENVIRONMENT=production`, so their values in `backend/.env` don't matter on the server.
+   - The compose file overrides `DATABASE_URL`, `PUBLIC_BASE_URL` (`https://$DOMAIN`), `DATA_DIR=/data`
+     (the files volume) and `ENVIRONMENT=production`, so their values in `backend/.env` don't matter on the server.
    - Keep `STORAGE_BACKEND=local` for the pilot (files go to a Docker volume, covered by the backup).
      Move to R2 later.
    - `WA_APP_SECRET` matters: without it, webhook signatures aren't checked.

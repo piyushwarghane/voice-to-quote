@@ -36,6 +36,7 @@ services:
       DATABASE_URL: postgresql+psycopg://vq:${POSTGRES_PASSWORD}@db:5432/vq
       PUBLIC_BASE_URL: https://${DOMAIN:?set DOMAIN in ./.env}
       ENVIRONMENT: production
+      DATA_DIR: /data  # the appdata volume; a laptop .env says ./data, which would land outside it
       FORWARDED_ALLOW_IPS: "*"  # trust X-Forwarded-* from Caddy (the only way in)
     volumes: [appdata:/data]  # voice notes, photos, PDFs when STORAGE_BACKEND=local
     depends_on:
