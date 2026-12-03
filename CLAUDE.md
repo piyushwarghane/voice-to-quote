@@ -28,6 +28,7 @@ A WhatsApp-only quoting product for small Indian contractors (interiors, modular
 - Demo data for the dashboard: `.venv/Scripts/python -m scripts.seed_demo`. Log in as 99999 00001; with `ENVIRONMENT=dev` and no `WA_ACCESS_TOKEN`, the code is printed in the server log.
 - Dashboard (from `dashboard/`): `npm run dev` (port 3000, proxies `/api` to `BACKEND_URL`, default :8000). Checks: `npm run lint`, `npx tsc --noEmit`, `npm run build`. Next 16: read `node_modules/next/dist/docs/` before changing Next code (see `dashboard/AGENTS.md`).
 - Production-like: `docker compose up --build` (app + Postgres)
+- Production (one VM, Oracle Always Free ARM in Mumbai/Hyderabad): `docker compose -f docker-compose.prod.yml up -d --build` from the repo root: Postgres + app + dashboard + Caddy (HTTPS for `DOMAIN` → API, `app.DOMAIN` → dashboard). Step-by-step in `DEPLOY.md`; nightly `deploy/backup.sh`.
 - Windows machine. ffmpeg is **not** installed locally (the Docker image has it).
 
 ## Architecture (`backend/app/`)

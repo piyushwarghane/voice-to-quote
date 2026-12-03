@@ -1,0 +1,3 @@
+# Server-side compose variables (see .env.prod.example). backend/ and dashboard/ have their own ignores.
+.env
+backups/

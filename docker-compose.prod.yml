@@ -1,0 +1,75 @@
+# Production stack for one Ubuntu VM (Oracle Always Free ARM, or any VPS). See DEPLOY.md.
+#
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# Needs two env files on the server (neither is committed):
+#   ./.env          compose variables: DOMAIN, POSTGRES_PASSWORD (copy .env.prod.example)
+#   ./backend/.env  the app's settings (copy backend/.env.example)
+#
+# Only Caddy publishes ports (80/443). Postgres, the API and the dashboard are reachable only inside
+# the compose network.
+
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "5"}  # keep container logs from filling the disk
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: vq
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in ./.env}
+      POSTGRES_DB: vq
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vq -d vq"]
+      interval: 5s
+      retries: 30
+    logging: *logging
+
+  app:  # FastAPI: WhatsApp webhook, /pay, /q PDFs, /api, /admin. Runs migrations and the job worker.
+    build: ./backend
+    restart: unless-stopped
+    env_file: ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+psycopg://vq:${POSTGRES_PASSWORD}@db:5432/vq
+      PUBLIC_BASE_URL: https://${DOMAIN:?set DOMAIN in ./.env}
+      ENVIRONMENT: production
+      FORWARDED_ALLOW_IPS: "*"  # trust X-Forwarded-* from Caddy (the only way in)
+    volumes: [appdata:/data]  # voice notes, photos, PDFs when STORAGE_BACKEND=local
+    depends_on:
+      db: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+    logging: *logging
+
+  dashboard:  # Next.js; proxies /api, /q, /pay to the app (BACKEND_URL is baked in at build time)
+    build:
+      context: ./dashboard
+      args: {BACKEND_URL: "http://app:8000"}
+    restart: unless-stopped
+    depends_on: [app]
+    logging: *logging
+
+  caddy:  # HTTPS (automatic Let's Encrypt certificates) for DOMAIN and app.DOMAIN
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [app, dashboard]
+    logging: *logging
+
+volumes:
+  pgdata:
+  appdata:
+  caddy_data:  # certificates: keep this volume, or Let's Encrypt rate limits can bite on rebuilds
+  caddy_config:

@@ -5,6 +5,9 @@ import type { NextConfig } from "next";
 const BACKEND_URL = (process.env.BACKEND_URL || "http://localhost:8000").replace(/\/$/, "");
 
 const nextConfig: NextConfig = {
+  // The Docker image (dashboard/Dockerfile) sets NEXT_OUTPUT=standalone; local builds stay as they are
+  // (standalone output wants symlink rights on Windows).
+  output: process.env.NEXT_OUTPUT === "standalone" ? "standalone" : undefined,
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {

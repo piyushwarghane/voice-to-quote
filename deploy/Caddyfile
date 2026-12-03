@@ -1,0 +1,23 @@
+# {$DOMAIN} comes from ./.env (e.g. mannchaha.com). Both names must point at this server in DNS
+# before Caddy starts, or certificate issuance fails (it retries on its own).
+
+# Bare domain -> the API. The approved WhatsApp templates link to https://{$DOMAIN}/pay/<token>, and
+# Meta posts to https://{$DOMAIN}/webhook, so these paths must stay here.
+{$DOMAIN} {
+	encode zstd gzip
+
+	# Nothing lives at "/" on the API; send people to the dashboard.
+	redir / https://app.{$DOMAIN} 302
+
+	reverse_proxy app:8000
+}
+
+# Contractor dashboard.
+app.{$DOMAIN} {
+	encode zstd gzip
+	reverse_proxy dashboard:3000
+}
+
+www.{$DOMAIN} {
+	redir https://app.{$DOMAIN}{uri} 302
+}
