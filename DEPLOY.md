@@ -12,6 +12,33 @@ The files work on any Ubuntu VPS (DigitalOcean, Lightsail) if Oracle doesn't wor
 Files: `docker-compose.prod.yml`, `deploy/Caddyfile`, `deploy/backup.sh`, `.env.prod.example`,
 `dashboard/Dockerfile`, `backend/Dockerfile`.
 
+## Current deployment (log; keep this up to date)
+| Step | State | Notes |
+|---|---|---|
+| 1. VM | ✅ 2026-12-03 | Oracle ARM VM, public IP `150.230.238.149`. SSH key on the laptop: `~/.ssh/oracle_vm.key` → `ssh -i ~/.ssh/oracle_vm.key ubuntu@150.230.238.149` |
+| 2. Ports | ✅ | 80/443 open in the Security List and iptables |
+| 3. DNS | ✅ | `mannchaha.com`, `app.mannchaha.com` → A record to the VM; `www` is a CNAME to the apex |
+| 4–5. Server + code | ✅ | Repo at `~/voice-to-quote` (deploy key) |
+| 6. Secrets | ✅ | `backend/.env` copied from the laptop; its `ADMIN_TOKEN` is the same as the laptop's |
+| 7. Start | ✅ | All 4 containers up; `/health` ok; cert from Let's Encrypt (valid to 2027-03-03); `/privacy` live |
+| 8. Webhook | ✅ inbound | Meta delivers messages to `/webhook` (checked 2026-12-03). **Outbound blocked by Meta**, see below |
+| 9. First contractor | ✅ 2026-12-04 | Contractor id 1 "Enror" (owner's number), unregistered, state 27, 40% advance, demo rate card (11 items) |
+| 10. Backups | ❓ | Cron not checked yet |
+
+**WhatsApp number:** +1 555-898-1806, display name "Mannchaha". A Meta-provided number in LIVE mode
+(TIER_250), not the sandbox test number. Move to an Indian number before the pilot.
+
+**Meta account blockers (2026-12-04)**, from `GET https://graph.facebook.com/<ver>/<WA_PHONE_NUMBER_ID>?fields=health_status`:
+- [ ] WABA error 141006, payment method → `131031 Business Account locked` on every send. Add a card in
+      WhatsApp Manager → Settings → Payment methods (a credit card that allows international payments usually works).
+- [ ] Business error 141010, not verified → Business Settings → Security Center → Start verification
+      (Udyam certificate in progress; the legal name on it must match the Meta business name).
+- [ ] `131037` display name "Mannchaha" needs approval → WhatsApp Manager → Phone numbers.
+- [ ] Templates: 7 UTILITY templates submitted 2026-12-03, `PENDING`. `login_otp` is missing; resubmit it.
+      Check: `backend/.venv/Scripts/python -m scripts.create_templates --status` (from `backend/`).
+
+Leftover from the first test: quote 1 (customer "Patil") is `awaiting_confirm`; send "cancel" when sending works.
+
 ---
 
 ## 1. Create the Oracle account and the VM
@@ -166,4 +193,7 @@ Jobs live in Postgres, so a restart loses nothing; scheduled reminders fire afte
 | Meta "Verify and save" fails | Wrong `WA_VERIFY_TOKEN`, or https not working yet (`curl` check in step 7) |
 | Webhook POSTs get 401/403 in the app log | `WA_APP_SECRET` doesn't match the Meta app |
 | Login code never arrives | Outside the 24 h window, and `login_otp` isn't approved yet: message the bot first, then log in |
+| Messages arrive (webhook 200, Claude runs) but no reply reaches the phone | Meta blocks sending. Look for `wa_status` jobs with `failed` / `WhatsApp send failed` in the app log, then check `health_status` (see "Current deployment") |
+| `131031 Business Account locked` | WABA payment method missing or failing (error 141006) |
+| `131037 ... display name approval` | The number's display name isn't approved yet (often waits on business verification) |
 | Disk filling up | `docker system df`; `docker image prune -f`; old backups |

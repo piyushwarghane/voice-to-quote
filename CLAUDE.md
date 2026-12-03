@@ -6,18 +6,29 @@ A WhatsApp-only quoting product for small Indian contractors (interiors, modular
 **Full plan** (competitors, roadmap, unit economics): `C:\Users\acer\.claude\plans\pasted-content-id-3917-a-small-humming-valley.md`.
 
 ## Status
-- Phase 1 (core quote loop), Phase 2 (customer sending), hardening, Phase 3, Phase 4 and the Phase 5 dashboard are done. 205 backend tests pass.
+- Phase 1 (core quote loop), Phase 2 (customer sending), hardening, Phase 3, Phase 4 and the Phase 5 dashboard are done. 206 backend tests pass.
   - Phase 2 covers: send button → `quote_sent` template → Accept/Question → `/pay/{token}` UPI page, delivery statuses, the 24-hour-window fallback, IGST by site state, and the Noto/Devanagari PDF.
   - Hardening covers: DB job queue (`app/jobs.py`), Alembic migrations, S3/R2 storage, Sentry, per-call LLM usage logs, WhatsApp HTTP retries.
   - Phase 3 covers: photo or PDF of a paper bill → `read_bill` (vision) → `pipeline/bill.py` checks (qty×rate vs amount, line sum vs written total, unclear digits, GST % from paper/rate card/question, inclusive vs exclusive always asked) → invoice draft (`Quote.kind="invoice"`, `INV/{FY}/0001`) → same confirm/send loop with the `invoice_sent` template. Photos of old quotes → `RateCardDraft` → contractor taps save (GST-inclusive rates are split).
   - Phase 4 covers: `quote_reminder` nudges on day 2 and day 5 (skipped once the customer accepts or replies); a view ping to the contractor (inside the 24 h window only); payment schedules (`Contractor.milestones`, else `advance_percent` + balance, else one full payment) frozen into `Milestone` rows when a quote is confirmed; the customer's pay link asks for milestone 1; "carcass ho gaya" / "balance ka bill bhejo" → milestone invoice draft → same confirm/send loop; `payment_reminder` at +3 and +7 days; "paisa aa gaya" → pick → paid (invoice `paid`, milestone `paid`, reminders stop); "hisaab" lists what's owed. Payment is marked by the contractor (no Razorpay webhook yet).
   - Phase 5 covers: `dashboard/` (Next.js), logged in with a 6-digit WhatsApp code (`app/auth.py`: text inside the 24 h window, else the `login_otp` AUTHENTICATION template; hashed codes, rate limit, httpOnly session cookie). `/api` (`app/dashboard_api.py`), scoped to the logged-in contractor: quotes/invoices (list, detail, PDF), customers, payments (`app/ledger.py`, shared with WhatsApp "hisaab" / "paisa aa gaya"; mark received), rate card (save by id, CSV preview/export, per-row errors), settings (profile, GST, UPI, payment schedule). Pilot metrics (`app/metrics.py`: time from voice note to sent, corrections = `Quote.readbacks` - 1, accept rate, days to advance) on the home page and `GET /admin/metrics`. `scripts/seed_demo.py` fills a demo contractor.
   - The dashboard never sends anything to a customer.
+- **Production is deployed (2026-12-03/04)** on one Oracle Always Free VM, `150.230.238.149`, following `DEPLOY.md` (see "Current deployment" at the top of it). Done: steps 1–9. `https://mannchaha.com` (API, `/health`, `/privacy`) and `https://app.mannchaha.com` (dashboard) are live with Let's Encrypt certificates. Postgres, Docker and the live Claude + Sarvam calls are verified there.
+  - SSH from this laptop: `ssh -i ~/.ssh/oracle_vm.key ubuntu@150.230.238.149`, repo at `~/voice-to-quote`. Logs: `docker compose -f docker-compose.prod.yml logs --since 1h app`. DB: `docker compose -f docker-compose.prod.yml exec db psql -U $POSTGRES_USER -d $POSTGRES_DB`.
+  - The local `backend/.env` `ADMIN_TOKEN` matches production, so `/admin/*` can be called from here.
+  - Contractor id 1 ("Enror", the owner's own number, unregistered, state 27, 40% advance, demo rate card of 11 items) was created with `POST /admin/contractors`.
+  - First live test (2026-12-03): webhook → Sarvam transcript → Claude extraction/reply all worked; an open draft (quote 1, customer "Patil", `awaiting_confirm`) is left over. A bare "Hi" started that draft; greetings should probably get a "send a voice note" hint instead (not built).
+- **Blocked on Meta (2026-12-04): nothing outbound is delivered.** Inbound works. Check with `GET /{WA_PHONE_NUMBER_ID}?fields=health_status` (Graph API, `WA_ACCESS_TOKEN`):
+  - WABA `BLOCKED`, error 141006 *payment method* → status webhooks say `131031 Business Account locked`. Fix: add a card in WhatsApp Manager → Payment methods (owner adding it soon).
+  - Business 141010 *not verified* → owner is getting a Udyam certificate to start Meta business verification.
+  - Send API returns `131037` *display name needs approval* for the number. The number is **+1 555-898-1806, display name "Mannchaha"**, a Meta-provided number in LIVE mode (TIER_250), not the sandbox test number (no recipient allowlist). An Indian number is wanted before the pilot.
+- **Templates were submitted to Meta (2026-12-03)**: the 7 UTILITY ones are `PENDING` review. **`login_otp` is missing** from the account (its submission likely failed); resubmit it alone once the account is unblocked. Status: `.venv/Scripts/python -m scripts.create_templates --status`.
+- Still to do: step 10 (nightly backup cron) is unverified; R2 storage not used (pilot runs `STORAGE_BACKEND=local`).
 - Pilot (10–20 contractors in Pune) not started: onboard them with `POST /admin/contractors`, watch `/admin/metrics`.
-- Not yet verified against the live Claude, Sarvam or WhatsApp services, in Docker, on Postgres (the suite supports `TEST_DATABASE_URL`, see `tests/conftest.py`), or against a real S3/R2 bucket. **Templates have not been submitted to Meta yet** (`scripts/create_templates.py`), including `login_otp`.
+- Not verified against a real S3/R2 bucket.
 - Langfuse deferred: the `llm_call` log lines cover cost per quote for now.
 - Not built from the plan's 3c: quote `rejected` / `expired` states, a receipt voucher for advances, and Razorpay payment webhooks.
-- Next: the Pune pilot, then Phase 6 (Razorpay webhooks, Tally export, multi-user).
+- Next: unblock Meta (payment method, business verification, display name, `login_otp`) → finish the end-to-end test on WhatsApp (quote → send to a second phone → Accept → pay page → "paisa aa gaya" → dashboard login) → backup cron → Indian number → the Pune pilot, then Phase 6 (Razorpay webhooks, Tally export, multi-user).
 
 ## Commands (run from `backend/`)
 - Tests: `.venv/Scripts/python -m pytest -q` (no network; fakes for WhatsApp, LLM and STT; `moto` for S3)
