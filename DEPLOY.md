@@ -37,6 +37,14 @@ Files: `docker-compose.prod.yml`, `deploy/Caddyfile`, `deploy/backup.sh`, `.env.
 - [ ] Templates: 7 UTILITY templates submitted 2026-12-03, `PENDING`. `login_otp` is missing; resubmit it.
       Check: `backend/.venv/Scripts/python -m scripts.create_templates --status` (from `backend/`).
 
+**Deploy log** (newest first):
+| Date | Commit | What | How |
+|---|---|---|---|
+| 2026-12-04 | `5eec6c2` | Favicon, app icons, web manifest on both sites | rebuilt `app` + `dashboard` |
+| 2026-12-04 | `dab0315` | Compose forces `DATA_DIR=/data` (uploads on the backed-up volume) | restarted `app` |
+| 2026-12-04 | `7e506c4` | Redesign of the dashboard and public pages (`DESIGN.md`) | full `up -d --build` |
+| 2026-12-03 | `6b8f628` | Public home page, privacy page, first deploy | steps 1–9 |
+
 Leftover from the first test: quote 1 (customer "Patil") is `awaiting_confirm`; send "cancel" when sending works.
 
 ---
@@ -182,6 +190,12 @@ git pull
 docker compose -f docker-compose.prod.yml up -d --build    # migrations run on app start
 docker image prune -f                                      # free old image layers
 ```
+Only some services changed? Rebuild just those (`db` and `caddy` keep running):
+```bash
+docker compose -f docker-compose.prod.yml up -d --build app dashboard   # or just `app`; a compose-only change needs no --build
+until docker compose -f docker-compose.prod.yml ps app | grep -q "(healthy)"; do sleep 3; done
+```
+Then check from the laptop: `curl https://mannchaha.com/health`, open both sites, and add a row to the deploy log above.
 Jobs live in Postgres, so a restart loses nothing; scheduled reminders fire after it comes back.
 
 ## Troubleshooting
