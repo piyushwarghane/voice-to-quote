@@ -10,6 +10,11 @@ os.environ["DATA_DIR"] = str(_TMP)
 #   TEST_DATABASE_URL=postgresql+psycopg://vq:vq@localhost:55432/vq .venv/Scripts/python -m pytest -q
 os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL") or f"sqlite:///{(_TMP / 'test.db').as_posix()}"
 os.environ["WA_APP_SECRET"] = ""
+# Pin values a real backend/.env would otherwise leak in: a production verify token, and an https base
+# URL (which makes dashboard cookies Secure, so the http TestClient drops them).
+os.environ["WA_VERIFY_TOKEN"] = "change-me"
+os.environ["PUBLIC_BASE_URL"] = "http://localhost:8000"
+os.environ["PRIVACY_CONTACT_EMAIL"] = ""
 os.environ["ADMIN_TOKEN"] = "test-admin"
 os.environ["RUN_WORKER_IN_APP"] = "false"  # tests drain the queue explicitly
 os.environ["STORAGE_BACKEND"] = "local"

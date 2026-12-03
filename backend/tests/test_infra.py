@@ -307,3 +307,19 @@ async def test_whatsapp_client_gives_up_after_retries():
     with pytest.raises(httpx.HTTPStatusError):
         await wa.send_text("919876543210", "hi")
     assert len(calls) == 3
+
+
+def test_privacy_page_is_public_and_names_contact(monkeypatch):
+    from app import main
+    from app.config import settings
+
+    with TestClient(main.app) as client:
+        r = client.get("/privacy")
+        assert r.status_code == 200 and "text/html" in r.headers["content-type"]
+        assert "Privacy policy" in r.text and 'id="delete"' in r.text
+        assert "Sarvam" in r.text and "Anthropic" in r.text  # processors are named
+        assert "message to the Mannchaha WhatsApp number" in r.text  # no email set
+
+        monkeypatch.setattr(settings, "privacy_contact_email", "a<b>@example.com")
+        r = client.get("/privacy")
+        assert 'href="mailto:a&lt;b&gt;@example.com"' in r.text  # escaped
