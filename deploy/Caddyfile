@@ -6,9 +6,7 @@
 {$DOMAIN} {
 	encode zstd gzip
 
-	# Nothing lives at "/" on the API; send people to the dashboard.
-	redir / https://app.{$DOMAIN} 302
-
+	# "/" is the public home page (app/site.py), which Meta's business checks look at.
 	reverse_proxy app:8000
 }
 
@@ -19,5 +17,5 @@ app.{$DOMAIN} {
 }
 
 www.{$DOMAIN} {
-	redir https://app.{$DOMAIN}{uri} 302
+	redir https://{$DOMAIN}{uri} 301
 }

@@ -6,7 +6,7 @@ A WhatsApp-only quoting product for small Indian contractors (interiors, modular
 **Full plan** (competitors, roadmap, unit economics): `C:\Users\acer\.claude\plans\pasted-content-id-3917-a-small-humming-valley.md`.
 
 ## Status
-- Phase 1 (core quote loop), Phase 2 (customer sending), hardening, Phase 3, Phase 4 and the Phase 5 dashboard are done. 206 backend tests pass.
+- Phase 1 (core quote loop), Phase 2 (customer sending), hardening, Phase 3, Phase 4 and the Phase 5 dashboard are done. 207 backend tests pass.
   - Phase 2 covers: send button → `quote_sent` template → Accept/Question → `/pay/{token}` UPI page, delivery statuses, the 24-hour-window fallback, IGST by site state, and the Noto/Devanagari PDF.
   - Hardening covers: DB job queue (`app/jobs.py`), Alembic migrations, S3/R2 storage, Sentry, per-call LLM usage logs, WhatsApp HTTP retries.
   - Phase 3 covers: photo or PDF of a paper bill → `read_bill` (vision) → `pipeline/bill.py` checks (qty×rate vs amount, line sum vs written total, unclear digits, GST % from paper/rate card/question, inclusive vs exclusive always asked) → invoice draft (`Quote.kind="invoice"`, `INV/{FY}/0001`) → same confirm/send loop with the `invoice_sent` template. Photos of old quotes → `RateCardDraft` → contractor taps save (GST-inclusive rates are split).
@@ -45,7 +45,7 @@ A WhatsApp-only quoting product for small Indian contractors (interiors, modular
 ## Architecture (`backend/app/`)
 | File | Role |
 |---|---|
-| `main.py` | FastAPI webhook: verify, `X-Hub-Signature-256` check, then the dedupe row and a job are written in **one transaction** (no work in the request). Also admin routes (`X-Admin-Token`), `/pay/{token}`, `/q/{token}.pdf` |
+| `main.py` | FastAPI webhook: verify, `X-Hub-Signature-256` check, then the dedupe row and a job are written in **one transaction** (no work in the request). Also admin routes (`X-Admin-Token`), `/pay/{token}`, `/q/{token}.pdf`, and the public pages `/` (`site.py`, home page for Meta's business checks) and `/privacy` (`privacy.py`) |
 | `jobs.py`, `worker.py` | Durable DB job queue: at-least-once, retries with backoff then `dead`, `run_at` scheduling (for Phase 4 nudges), jobs with the same `key` (sender phone) run one at a time in order. Kinds: `wa_inbound`, `wa_status`, `quote_nudge`, `payment_reminder` (the last two are scheduled with `run_at` and re-check the quote's status when they run). Worker runs in-app by default |
 | `db.py`, `../migrations/` | Engine, naming convention, `migrate()` = `alembic upgrade head` (run at startup) |
 | `storage.py` | `Storage` Protocol: `LocalStorage` (dev) / `S3Storage` (AWS or R2). Keys `media/{contractor}/…`, `pdfs/{contractor}/…`; DB stores keys, never paths |

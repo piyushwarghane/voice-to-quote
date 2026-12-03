@@ -18,6 +18,7 @@ from app.config import settings
 from app.dashboard_api import check_profile
 from app.dashboard_api import router as dashboard_router
 from app.privacy import privacy_page
+from app.site import home_page
 from app.conversation import Conversation, Inbound, StatusUpdate, amount_due
 from app.db import SessionLocal, init_db
 from app.jobs import enqueue
@@ -67,6 +68,11 @@ app.include_router(dashboard_router)
 @app.get("/health")
 def health():
     return {"ok": True}
+
+
+@app.get("/", response_class=HTMLResponse)
+def home():
+    return home_page()
 
 
 @app.get("/privacy", response_class=HTMLResponse)

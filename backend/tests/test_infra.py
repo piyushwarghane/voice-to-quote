@@ -309,6 +309,23 @@ async def test_whatsapp_client_gives_up_after_retries():
     assert len(calls) == 3
 
 
+def test_home_page_is_public_and_names_the_business(monkeypatch):
+    from app import main
+    from app.config import settings
+
+    with TestClient(main.app) as client:
+        r = client.get("/")
+        assert r.status_code == 200 and "text/html" in r.headers["content-type"]
+        assert "<h1>Mannchaha</h1>" in r.text and 'href="/privacy"' in r.text
+        assert "Message the Mannchaha WhatsApp number." in r.text  # no email set
+
+        monkeypatch.setattr(settings, "privacy_contact_email", "a<b>@example.com")
+        monkeypatch.setattr(settings, "public_base_url", "https://example.in/")
+        r = client.get("/")
+        assert 'href="mailto:a&lt;b&gt;@example.com"' in r.text  # escaped
+        assert 'href="https://app.example.in/"' in r.text
+
+
 def test_privacy_page_is_public_and_names_contact(monkeypatch):
     from app import main
     from app.config import settings
