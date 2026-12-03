@@ -8,6 +8,7 @@ import re
 from decimal import Decimal as D
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.conversation import Conversation, Inbound, StatusUpdate
@@ -268,18 +269,47 @@ async def test_customer_question_and_text_are_relayed(contractor):
     assert _quote(qid).status == "sent"
 
 
-async def test_contractor_outside_24h_window_gets_template(contractor):
+@pytest.mark.parametrize("event, template, values", [
+    ("accept", "quote_accepted", lambda q: ["Mr. Patil", q.number, "30,867"]),
+    ("ask", "customer_message", lambda q: ["Mr. Patil", q.number, CUST]),
+    ("text", "customer_message", lambda q: ["Mr. Patil", q.number, CUST]),
+    ("failed", "send_failed", lambda q: ["quotation", q.number, CUST]),
+])
+async def test_contractor_outside_24h_window_gets_fixed_template(contractor, event, template, values):
     from datetime import datetime, timedelta, timezone
 
     wa, convo, qid = await _confirmed_with_phone()
     await convo.handle(Inbound("m3", PHONE, "button", button_id=f"send:{qid}"))
     with SessionLocal() as db:
         db.query(Contractor).one().last_inbound_at = datetime.now(timezone.utc) - timedelta(days=2)
+        wamid = db.query(OutboundMessage).one().wa_message_id
         db.commit()
-    await convo.handle(Inbound("c1", CUST, "button", button_id=f"accept:{_quote(qid).public_token}"))
+    token = _quote(qid).public_token
+    if event == "text":
+        await convo.handle(Inbound("c1", CUST, "text", text="Window ka colour\nkaunsa hoga?"))
+    elif event == "failed":
+        await convo.handle_status(StatusUpdate(wamid, "failed", CUST, "131026: Message undeliverable"))
+    else:
+        await convo.handle(Inbound("c1", CUST, "button", button_id=f"{event}:{token}"))
     kind, (name, comps) = wa.to(PHONE)[-1]
-    assert kind == "template" and name == "quote_update"
-    assert "\n" not in comps[0]["parameters"][1]["text"]
+    assert kind == "template" and name == template
+    sent = [p["text"] for p in comps[0]["parameters"]]
+    assert sent == values(_quote(qid))
+    assert not any("colour" in v for v in sent)  # the customer's own words never go into a template
+
+
+async def test_view_ping_outside_window_sends_nothing(contractor):
+    from datetime import datetime, timedelta, timezone
+
+    wa, convo, qid = await _confirmed_with_phone()
+    await convo.handle(Inbound("m3", PHONE, "button", button_id=f"send:{qid}"))
+    with SessionLocal() as db:
+        db.query(Contractor).one().last_inbound_at = datetime.now(timezone.utc) - timedelta(days=2)
+        wamid = db.query(OutboundMessage).one().wa_message_id
+        db.commit()
+    before = len(wa.to(PHONE))
+    await convo.handle_status(StatusUpdate(wamid, "read", CUST))
+    assert len(wa.to(PHONE)) == before and _quote(qid).status == "viewed"
 
 
 async def test_statuses_mark_viewed_and_failure_reverts(contractor):

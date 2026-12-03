@@ -12,7 +12,12 @@ import re
 from app.config import settings
 
 QUOTE_SENT = "quote_sent"  # to the customer: PDF + Accept / Question + pay link
-QUOTE_UPDATE = "quote_update"  # to the contractor when their 24 h window is closed
+# To the contractor when their 24 h window is closed. Fixed wording per event (no free-form variable),
+# so Meta approves them; inside the window the contractor gets the full Hinglish text instead.
+QUOTE_ACCEPTED = "quote_accepted"  # the customer tapped Accept
+CUSTOMER_MESSAGE = "customer_message"  # the customer tapped Question or wrote to us
+SEND_FAILED = "send_failed"  # the quote/invoice template could not be delivered to the customer
+CONTRACTOR_UPDATES = (QUOTE_ACCEPTED, CUSTOMER_MESSAGE, SEND_FAILED)
 QUOTE_REMINDER = "quote_reminder"  # to the customer: day-2 / day-5 nudge on an unanswered quote
 PAYMENT_REMINDER = "payment_reminder"  # to the customer: +3 / +7 days on an unpaid invoice
 INVOICE_SENT = "invoice_sent"  # to the customer: invoice PDF + pay link (paper bill or payment milestone)
@@ -46,11 +51,30 @@ def definitions(sample_pdf_handle: str) -> list[dict]:
             ],
         },
         {
-            "name": QUOTE_UPDATE, "language": lang, "category": "UTILITY",
+            "name": QUOTE_ACCEPTED, "language": lang, "category": "UTILITY",
             "components": [
                 {"type": "BODY",
-                 "text": "Update on your quotation {{1}}: {{2}}. Reply to this message to continue.",
-                 "example": {"body_text": [["Q/26-27/0001", "Mr. Patil accepted the quotation"]]}},
+                 "text": "Your customer {{1}} has accepted quotation {{2}} for ₹{{3}}. "
+                         "Reply hisaab to see the payments due.",
+                 "example": {"body_text": [["Mr. Patil", "Q/26-27/0001", "1,25,000"]]}},
+            ],
+        },
+        {
+            "name": CUSTOMER_MESSAGE, "language": lang, "category": "UTILITY",
+            "components": [
+                {"type": "BODY",
+                 "text": "Your customer {{1}} has a question about quotation {{2}}. "
+                         "Their WhatsApp number is +{{3}}, please reply to them directly.",
+                 "example": {"body_text": [["Mr. Patil", "Q/26-27/0001", "919876543210"]]}},
+            ],
+        },
+        {
+            "name": SEND_FAILED, "language": lang, "category": "UTILITY",
+            "components": [
+                {"type": "BODY",
+                 "text": "Your {{1}} {{2}} could not be delivered to +{{3}}. "
+                         "Please check the customer's WhatsApp number and reply here to send it again.",
+                 "example": {"body_text": [["quotation", "Q/26-27/0001", "919876543210"]]}},
             ],
         },
         {
@@ -117,8 +141,21 @@ def quote_sent_components(
     ]
 
 
-def quote_update_components(number: str, update: str) -> list[dict]:
-    return [{"type": "body", "parameters": [param(number), param(update, 200)]}]
+def _body(*values: object) -> list[dict]:
+    return [{"type": "body", "parameters": [param(v) for v in values]}]
+
+
+def quote_accepted_components(customer: str, number: str, total: str) -> list[dict]:
+    return _body(customer, number, total)
+
+
+def customer_message_components(customer: str, number: str, phone: str) -> list[dict]:
+    return _body(customer, number, phone)
+
+
+def send_failed_components(doc: str, number: str, phone: str) -> list[dict]:
+    """`doc` is "quotation" or "invoice"."""
+    return _body(doc, number, phone)
 
 
 def invoice_sent_components(

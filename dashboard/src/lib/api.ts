@@ -237,5 +237,7 @@ export const TEMPLATE_LABEL: Record<string, string> = {
   invoice_sent: "Invoice sent",
   quote_reminder: "Reminder",
   payment_reminder: "Payment reminder",
-  quote_update: "Update",
+  quote_accepted: "Accepted (to you)",
+  customer_message: "Customer message (to you)",
+  send_failed: "Not delivered (to you)",
 };

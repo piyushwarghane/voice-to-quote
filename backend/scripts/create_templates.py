@@ -52,6 +52,9 @@ def upload_sample_handle(client: httpx.Client) -> str:
 
 
 def main() -> int:
+    # The templates contain ₹; a Windows console (cp1252) can't print it.
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--status", action="store_true")

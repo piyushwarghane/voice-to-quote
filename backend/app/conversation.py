@@ -223,7 +223,8 @@ class Conversation:
                         c, quote,
                         f"⚠️ {_noun(quote)} {quote.number} customer (+{om.to_phone}) tak nahi pahuncha. "
                         "Sahi WhatsApp number bhejiye, ya PDF khud forward kar dijiye.",
-                        f"could not be delivered to +{om.to_phone}; please check the number",
+                        (tpl.SEND_FAILED, tpl.send_failed_components(
+                            "invoice" if quote.kind == "invoice" else "quotation", quote.number or "-", om.to_phone)),
                     )
                 return
             if STATUS_RANK.get(st.status, -1) <= STATUS_RANK.get(om.status, -1):
@@ -236,8 +237,7 @@ class Conversation:
             if viewed:  # nice to know: free-form inside the window only, never a paid template
                 c = db.get(Contractor, quote.contractor_id)
                 who = quote.customer_name or f"+{om.to_phone}"
-                await self._notify(c, quote, f"👀 {who} ne {_noun(quote).lower()} {quote.number} dekh liya.",
-                                   "", fallback=False)
+                await self._notify(c, quote, f"👀 {who} ne {_noun(quote).lower()} {quote.number} dekh liya.", None)
 
     # ---------- contractor ----------
     async def _dispatch(self, db: Session, c: Contractor, msg: Inbound) -> None:
@@ -437,7 +437,8 @@ class Conversation:
         if action == tpl.ASK:
             await self.wa.send_text(msg.from_phone, f"Apna sawal yahin likh dijiye, hum {c.business_name} tak pahuncha denge.")
             await self._notify(c, quote, f"❓ {who} ko quote {quote.number} par kuch poochna hai. Number: +{msg.from_phone}",
-                               f"{who} has a question (+{msg.from_phone})")
+                               (tpl.CUSTOMER_MESSAGE,
+                                tpl.customer_message_components(who, quote.number or "-", msg.from_phone)))
             return
 
         if quote.status == "accepted":
@@ -461,7 +462,8 @@ class Conversation:
         await self.wa.send_text(msg.from_phone, reply)
         text = f"🎉 {who} ne quote {quote.number} (₹{_rupees(quote.grand_total)}) accept kar liya!"
         text += self._schedule_text(db, quote, first_link=link)
-        await self._notify(c, quote, text, f"{who} accepted the quotation")
+        await self._notify(c, quote, text, (tpl.QUOTE_ACCEPTED, tpl.quote_accepted_components(
+            who, quote.number or "-", _rupees(quote.grand_total))))
 
     async def _on_customer_message(self, db: Session, msg: Inbound) -> bool:
         """Free text/media from a customer we've sent a quote to: relay to the contractor."""
@@ -478,7 +480,8 @@ class Conversation:
         who = quote.customer_name or f"+{msg.from_phone}"
         body = msg.text if msg.kind == "text" and msg.text else f"[{msg.kind} bheja hai, seedha unse dekh lijiye]"
         await self._notify(c, quote, f"💬 {who} (quote {quote.number}):\n{body}\n\nJawab: https://wa.me/{msg.from_phone}",
-                           f"{who} sent a message: {body}")
+                           (tpl.CUSTOMER_MESSAGE,
+                            tpl.customer_message_components(who, quote.number or "-", msg.from_phone)))
         await self.wa.send_text(msg.from_phone, f"👍 {c.business_name} tak pahuncha diya. Woh jaldi jawab denge.")
         return True
 
@@ -735,15 +738,17 @@ class Conversation:
         await self.wa.send_text(c.wa_phone, f"📤 {_noun(quote)} {quote.number} {quote.customer_name or 'customer'} "
                                             f"ko bhej diya. {after}")
 
-    async def _notify(self, c: Contractor, quote: Quote, text: str, short: str, fallback: bool = True) -> None:
-        """Message the contractor: free-form inside their 24 h window, else the quote_update template
-        (or nothing, with fallback=False, for news not worth a paid template)."""
+    async def _notify(
+        self, c: Contractor, quote: Quote, text: str, template: tuple[str, list[dict]] | None
+    ) -> None:
+        """Message the contractor: free-form `text` inside their 24 h window, else the fixed-wording
+        `template` (name, components) from whatsapp.templates, or nothing when it is None (news not worth
+        a paid template)."""
         try:
             if c.last_inbound_at and _now() - _aware(c.last_inbound_at) < CSW:
                 await self.wa.send_text(c.wa_phone, text)
-            elif fallback:
-                await self.wa.send_template(c.wa_phone, tpl.QUOTE_UPDATE, settings.wa_template_lang,
-                                            tpl.quote_update_components(quote.number or "-", short))
+            elif template:
+                await self.wa.send_template(c.wa_phone, template[0], settings.wa_template_lang, template[1])
         except Exception:
             log.exception("could not notify contractor %s", c.id)
 

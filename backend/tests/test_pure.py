@@ -305,3 +305,22 @@ def test_contractor_phrases(text, trigger, paid, status):
 ])
 def test_milestone_score(text, name, aliases, customers, hit):
     assert (milestone_score(text, name, aliases, customers) >= 85) == hit
+
+
+# ---------- WhatsApp template definitions ----------
+def test_template_bodies_follow_meta_rules():
+    """Meta rejects a body that starts or ends with a variable or skips a number; each needs an example."""
+    import re
+
+    from app.whatsapp.templates import definitions
+
+    for t in definitions("handle"):
+        for comp in t["components"]:
+            if comp["type"] != "BODY" or "text" not in comp:
+                continue  # login_otp: Meta's fixed authentication wording
+            text = comp["text"]
+            nums = [int(n) for n in re.findall(r"\{\{(\d+)\}\}", text)]
+            assert nums == list(range(1, len(nums) + 1)), t["name"]
+            assert not re.match(r"\s*\{\{", text) and not re.search(r"\}\}\W*$", text), t["name"]
+            assert len(comp["example"]["body_text"][0]) == len(nums), t["name"]
+            assert t["category"] == "UTILITY", t["name"]
