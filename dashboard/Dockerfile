@@ -12,7 +12,8 @@ ARG BACKEND_URL=http://app:8000
 ENV BACKEND_URL=$BACKEND_URL NEXT_OUTPUT=standalone NEXT_TELEMETRY_DISABLED=1
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-RUN npm run build
+# public/ may be absent (git doesn't track empty folders); the runtime stage copies it
+RUN mkdir -p public && npm run build
 
 FROM node:24-slim
 WORKDIR /app
