@@ -9,7 +9,7 @@ rupee or two.
 """
 
 import re
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
 from rapidfuzz import fuzz
@@ -135,13 +135,16 @@ def split_schedule(lines: list[dict], schedule: list[dict], quote_number: str) -
 
 # ---------- timing ----------
 def business_hours(dt: datetime) -> datetime:
-    """Move a reminder time into 10:00-19:00 IST (same day if early, next morning if late)."""
+    """Move a reminder time into 10:00-19:00 IST (same day if early, next morning if late).
+
+    Returns UTC: SQLite drops the offset when storing, so an IST value would be read back 5.5 h off.
+    """
     local = dt.astimezone(IST)
     if local.time() < DAY_START:
         local = datetime.combine(local.date(), DAY_START, IST)
     elif local.time() >= DAY_END:
         local = datetime.combine(local.date() + timedelta(days=1), DAY_START, IST)
-    return local
+    return local.astimezone(timezone.utc)
 
 
 # ---------- reading the contractor's message ----------

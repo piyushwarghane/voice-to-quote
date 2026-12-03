@@ -208,7 +208,7 @@ def test_doc_title(kind, doc_type, title):
 
 
 # ---------- Phase 4: payment schedules, reminder timing, contractor phrases ----------
-from datetime import datetime, timezone  # noqa: E402
+from datetime import datetime, timedelta, timezone  # noqa: E402
 
 from app.pipeline.followups import (  # noqa: E402
     IST, ScheduleError, business_hours, default_schedule, is_paid, is_status, is_trigger, milestone_score,
@@ -270,7 +270,8 @@ def test_split_schedule_per_gst_group_and_exact_remainder():
 ])
 def test_business_hours(ist, expected):
     utc = datetime(*ist, tzinfo=IST).astimezone(timezone.utc)
-    assert business_hours(utc) == datetime(*expected, tzinfo=IST)
+    out = business_hours(utc)
+    assert out == datetime(*expected, tzinfo=IST) and out.utcoffset() == timedelta(0)  # stored as UTC
 
 
 @pytest.mark.parametrize("text, trigger, paid, status", [
