@@ -365,3 +365,16 @@ def test_prod_compose_keeps_uploaded_files_on_the_backed_up_volume():
     app = compose["services"]["app"]
     data_dir = app["environment"]["DATA_DIR"]
     assert f"appdata:{data_dir}" in app["volumes"]
+
+
+def test_public_site_serves_its_icons():
+    from app import main
+
+    with TestClient(main.app) as client:
+        for path, kind, magic in (("/favicon.ico", "image/x-icon", b"\x00\x00\x01\x00"),
+                                  ("/apple-touch-icon.png", "image/png", b"\x89PNG"),
+                                  ("/icon.svg", "image/svg+xml", b"<svg")):
+            r = client.get(path)
+            assert r.status_code == 200 and r.headers["content-type"].startswith(kind) and r.content.startswith(magic)
+        page = client.get("/").text
+        assert 'rel="icon" href="/favicon.ico"' in page and 'rel="apple-touch-icon"' in page

@@ -7,6 +7,7 @@ import logging
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from decimal import Decimal
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
@@ -19,7 +20,7 @@ from app.dashboard_api import check_profile
 from app.dashboard_api import router as dashboard_router
 from app.privacy import privacy_page
 from app.site import home_page
-from app.web_style import document
+from app.web_style import ICON_FILES, document
 from app.conversation import Conversation, Inbound, StatusUpdate, amount_due
 from app.db import SessionLocal, init_db
 from app.jobs import enqueue
@@ -79,6 +80,22 @@ def home():
 @app.get("/privacy", response_class=HTMLResponse)
 def privacy():
     return privacy_page()
+
+
+_STATIC = Path(__file__).resolve().parent / "static"
+
+
+def _icon_route(name: str, media_type: str):
+    data = (_STATIC / name).read_bytes()  # tiny; read once at import
+
+    def icon():
+        return Response(data, media_type=media_type, headers={"Cache-Control": "public, max-age=604800"})
+
+    app.add_api_route(f"/{name}", icon, methods=["GET"], include_in_schema=False, name=f"icon_{name}")
+
+
+for _name, _type in ICON_FILES.items():
+    _icon_route(_name, _type)
 
 
 # ---------------- WhatsApp webhook ----------------

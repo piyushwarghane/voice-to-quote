@@ -6,10 +6,10 @@ export function LogoMark({ className }: { className?: string }) {
     <svg viewBox="0 0 32 32" aria-hidden className={cn("size-8 shrink-0", className)}>
       <circle cx="16" cy="16" r="16" fill="var(--primary)" />
       <g fill="#000">
-        <rect x="7.5" y="13" width="2.6" height="6" rx="1.3" />
-        <rect x="12" y="9" width="2.6" height="14" rx="1.3" />
-        <rect x="16.5" y="11.5" width="2.6" height="9" rx="1.3" />
-        <rect x="21" y="14" width="2.6" height="4" rx="1.3" />
+        <rect x="6.6" y="12.0" width="3.8" height="8" rx="1.9" />
+        <rect x="11.6" y="8.0" width="3.8" height="16" rx="1.9" />
+        <rect x="16.6" y="10.5" width="3.8" height="11" rx="1.9" />
+        <rect x="21.6" y="13.5" width="3.8" height="5" rx="1.9" />
       </g>
     </svg>
   );

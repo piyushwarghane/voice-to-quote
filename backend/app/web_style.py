@@ -73,11 +73,14 @@ footer.foot a:hover{color:var(--fg)}
 footer.foot nav{display:flex;gap:20px;flex-wrap:wrap}
 """
 
-LOGO_SVG = (
+LOGO_SVG = (  # same geometry as scripts/make_icons.py and dashboard/src/components/logo.tsx
     '<svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="16" fill="#1ed760"/><g fill="#000">'
-    '<rect x="7.5" y="13" width="2.6" height="6" rx="1.3"/><rect x="12" y="9" width="2.6" height="14" rx="1.3"/>'
-    '<rect x="16.5" y="11.5" width="2.6" height="9" rx="1.3"/><rect x="21" y="14" width="2.6" height="4" rx="1.3"/></g></svg>'
+    '<rect x="6.6" y="12" width="3.8" height="8" rx="1.9"/><rect x="11.6" y="8" width="3.8" height="16" rx="1.9"/>'
+    '<rect x="16.6" y="10.5" width="3.8" height="11" rx="1.9"/><rect x="21.6" y="13.5" width="3.8" height="5" rx="1.9"/></g></svg>'
 )
+
+# Icon files served by main.py from app/static (made by scripts/make_icons.py).
+ICON_FILES = {"favicon.ico": "image/x-icon", "icon.svg": "image/svg+xml", "apple-touch-icon.png": "image/png"}
 
 
 def document(*, title: str, description: str = "", body: str, extra_css: str = "") -> str:
@@ -88,6 +91,9 @@ def document(*, title: str, description: str = "", body: str, extra_css: str = "
         '<meta name="viewport" content="width=device-width,initial-scale=1">\n'
         '<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">\n'
         '<meta name="theme-color" content="#121212" media="(prefers-color-scheme: dark)">\n'
+        '<link rel="icon" href="/favicon.ico" sizes="48x48">\n'
+        '<link rel="icon" href="/icon.svg" type="image/svg+xml">\n'
+        '<link rel="apple-touch-icon" href="/apple-touch-icon.png">\n'
         f"<title>{html.escape(title)}</title>\n{desc}"
         f"<style>{CSS}{extra_css}</style></head><body>\n{body}\n</body></html>"
     )
