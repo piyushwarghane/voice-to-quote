@@ -211,7 +211,7 @@ def test_doc_title(kind, doc_type, title):
 from datetime import datetime, timedelta, timezone  # noqa: E402
 
 from app.pipeline.followups import (  # noqa: E402
-    IST, ScheduleError, business_hours, default_schedule, is_paid, is_status, is_trigger, milestone_score,
+    IST, ScheduleError, business_hours, default_schedule, is_greeting, is_paid, is_status, is_trigger, milestone_score,
     parse_schedule, split_schedule,
 )
 
@@ -292,6 +292,18 @@ def test_business_hours(ist, expected):
 ])
 def test_contractor_phrases(text, trigger, paid, status):
     assert (is_trigger(text), is_paid(text), is_status(text)) == (trigger, paid, status)
+
+
+@pytest.mark.parametrize("text, greeting", [
+    ("Hi", True), ("hiii", True), ("Hello sir!", True), ("hey bhai", True), ("namaste ji 🙏", True),
+    ("🙏", True), ("Good morning", True), ("ok thanks", True), ("नमस्ते जी", True), ("theek hai", True),
+    ("hi, Patil ka kitchen 42 sqft", False),  # greeting + items: a quote
+    ("teen khidki", False), ("Kothrud site", False), ("hisaab", False), ("paisa aa gaya", False),
+    ("Sharma", False),  # a bare name is not small talk
+    ("hello hello hello hello hello hello hello", False),  # too long to be only a greeting
+])
+def test_is_greeting(text, greeting):
+    assert is_greeting(text) is greeting
 
 
 @pytest.mark.parametrize("text, name, aliases, customers, hit", [

@@ -9,6 +9,7 @@ rupee or two.
 """
 
 import re
+import unicodedata
 from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
@@ -159,6 +160,29 @@ def is_paid(text: str) -> bool:
 
 def is_status(text: str) -> bool:
     return bool(STATUS_RE.match(text))
+
+
+# Small talk with no draft open ("Hi", "namaste ji", "good morning", "ok thanks", "🙏"): reply with a hint
+# instead of sending it to Claude as a new quote (a bare "Hi" used to start an empty draft).
+_GREETING_WORDS = {
+    "hello", "helo", "hlo", "hey", "hy", "namaste", "namaskar", "namskar", "namaskaram", "pranam", "ram", "jai",
+    "good", "morning", "afternoon", "evening", "night", "gm", "gn", "there", "ji", "sir", "bhai", "bhaiya", "sahab",
+    "saheb", "dada", "boss", "ok", "okay", "k", "thanks", "thank", "you", "thx", "ty", "shukriya", "dhanyavad",
+    "dhanyawad", "theek", "thik", "hai", "accha", "acha", "achha", "haan", "han", "hmm", "test", "testing",
+    "नमस्ते", "नमस्कार", "हाय", "हेलो", "राम", "जी", "धन्यवाद", "ठीक", "है", "अच्छा", "हां", "हाँ",
+}
+_ELONGATED = re.compile(r"h+i+|he+y+|he+l+o+|hl+o+|o+k+|ok+a+y+|hm+|thanks+|ji+", re.I)
+MAX_GREETING_WORDS = 6
+
+
+def is_greeting(text: str) -> bool:
+    """True for a short message made only of greetings, thanks or acknowledgements (or only emoji)."""
+    # Keep letters, combining marks (Devanagari vowel signs) and digits; everything else separates words.
+    cleaned = "".join(ch if unicodedata.category(ch)[0] in "LMN" else " " for ch in text.lower())
+    words = cleaned.split()
+    if len(words) > MAX_GREETING_WORDS:
+        return False
+    return all(w in _GREETING_WORDS or _ELONGATED.fullmatch(w) for w in words)
 
 
 def _name_tokens(name: str | None) -> list[str]:

@@ -53,8 +53,8 @@ from app.models import (Contractor, InboundMessage, Job, Milestone, OutboundMess
 from app.payments.upi import payable_amount, valid_vpa
 from app.pdf.render import pdf_filename, render_quote_pdf
 from app.pipeline.bill import clean_gstin, invoice_field_questions, price_bill, valid_gstin
-from app.pipeline.followups import (MATCH_SCORE, business_hours, contractor_schedule, is_paid, is_status, is_trigger,
-                                    milestone_score, names_customer, pct_text, split_schedule)
+from app.pipeline.followups import (MATCH_SCORE, business_hours, contractor_schedule, is_greeting, is_paid, is_status,
+                                    is_trigger, milestone_score, names_customer, pct_text, split_schedule)
 from app.pipeline.gst import compute_totals, financial_year
 from app.pipeline.llm import LLM
 from app.pipeline.phone import looks_like_phone_only, normalize_in_phone
@@ -155,6 +155,18 @@ def command(text: str | None) -> str | None:
     if RATECARD_RE.match(text):
         return "ratecard"
     return None
+
+
+def greeting_hint(c: Contractor) -> str:
+    """Reply to "Hi" / "namaste" with no draft open: how to start a quote, instead of an empty draft."""
+    name = (c.owner_name or "").split()
+    return (
+        f"🙏 Namaste{' ' + name[0] if name else ''} ji!\n"
+        "🎙️ Naya quote: site se *voice note* bhejiye. Customer ka naam, jagah, items aur size boliye.\n"
+        "_Jaise: \"Patil ji, Kothrud. Kitchen carcass 42 square feet, loft 2 nos.\"_\n"
+        "📄 Kaagaz ka bill: photo bhejkar *bill banao* likhiye.\n"
+        "💰 Kiska kitna baaki: *hisaab* likhiye."
+    )
 
 
 class Conversation:
@@ -301,6 +313,9 @@ class Conversation:
         if open_quote is None:
             # Phase 4 messages about money already quoted. Only with no draft open, so a reply to a
             # read-back ("haan ho gaya") is never taken for a payment or a stage.
+            if is_greeting(text):
+                await self.wa.send_text(c.wa_phone, greeting_hint(c))
+                return
             if is_status(text):
                 await self._payment_status(db, c)
                 return

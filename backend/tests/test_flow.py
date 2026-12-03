@@ -163,6 +163,27 @@ async def test_cancel_button(contractor):
         assert db.query(Quote).one().status == "cancelled"
 
 
+async def test_greeting_gets_a_hint_not_a_draft(contractor):
+    llm = FakeLLM(window_extraction())
+    wa, convo = make(llm)
+    await convo.handle(Inbound("m1", PHONE, "text", text="Hi"))
+    kind, body = wa.sent[-1]
+    assert kind == "text" and "voice note" in body and "hisaab" in body
+    assert llm.extract_calls == []  # Claude is not asked to read "Hi" as a quote
+    with SessionLocal() as db:
+        assert db.query(Quote).count() == 0
+
+
+async def test_greeting_with_a_draft_open_goes_to_the_draft(contractor):
+    llm = FakeLLM(window_extraction(), [ReplyDecision(intent="other", updated=None, reply_text="Draft dekhiye.")])
+    wa, convo = make(llm)
+    await convo.handle(Inbound("m1", PHONE, "text", text="teen khidki"))
+    await convo.handle(Inbound("m2", PHONE, "text", text="ok"))
+    assert "voice note bhejiye" not in str(wa.sent[-1][1])  # handled as a reply to the read-back
+    with SessionLocal() as db:
+        assert db.query(Quote).one().status == "awaiting_confirm"
+
+
 async def test_unregistered_number():
     wa, convo = make(FakeLLM(window_extraction()))
     await convo.handle(Inbound("m1", "910000000000", "text", text="hi"))
