@@ -1,3 +1,7 @@
 # Server-side compose variables (see .env.prod.example). backend/ and dashboard/ have their own ignores.
 .env
 backups/
+
+# Tailwind docs snapshot (source-available license, keep local)
+.claude/skills/tailwind-4-docs/references/docs/
+.claude/skills/tailwind-4-docs/references/docs-index.tsx

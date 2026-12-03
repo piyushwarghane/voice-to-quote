@@ -19,6 +19,7 @@ from app.dashboard_api import check_profile
 from app.dashboard_api import router as dashboard_router
 from app.privacy import privacy_page
 from app.site import home_page
+from app.web_style import document
 from app.conversation import Conversation, Inbound, StatusUpdate, amount_due
 from app.db import SessionLocal, init_db
 from app.jobs import enqueue
@@ -186,23 +187,31 @@ def _quote_by_token(db, token: str) -> tuple[Quote, Contractor]:
     return q, db.get(Contractor, q.contractor_id)
 
 
-PAY_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Pay {biz}</title>
-<style>
-body{{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;background:#f4f6f9;color:#1c2430}}
-main{{max-width:420px;margin:0 auto;padding:24px 16px;text-align:center}}
-.card{{background:#fff;border-radius:14px;padding:20px;box-shadow:0 1px 4px rgba(0,0,0,.08)}}
-h1{{font-size:20px;margin:0 0 4px}} .muted{{color:#5b6675;font-size:14px}}
-.amt{{font-size:34px;font-weight:700;margin:14px 0 2px}}
-a.btn{{display:block;background:#0b7a47;color:#fff;text-decoration:none;padding:14px;border-radius:10px;
-font-weight:600;margin:18px 0 8px}} .qr svg{{width:220px;height:220px}}
-code{{background:#eef1f5;padding:2px 6px;border-radius:4px}}
-</style></head><body><main><div class="card">
+PAY_CSS = """
+body{background:var(--frame)}
+.pay{max-width:440px;margin:0 auto;padding:20px 16px 40px;text-align:center}
+.pay .card{background:var(--bg);border-radius:16px;padding:32px 24px;box-shadow:var(--shadow);position:relative;overflow:hidden}
+.pay .card:before{content:"";position:absolute;inset:0 0 auto 0;height:180px;pointer-events:none;
+background:linear-gradient(180deg,rgba(30,215,96,.25),transparent)}
+.pay .card>*{position:relative}
+.pay h1{font-size:26px;font-weight:800}
+.amt{font-size:48px;font-weight:900;letter-spacing:-.03em;margin:18px 0 2px;font-variant-numeric:tabular-nums}
+.paid{font-size:20px;font-weight:800;color:var(--ink);margin:20px 0 6px}
+.pay a.btn{display:flex;width:100%;margin:22px 0 14px;padding:16px;font-size:15px}
+.qr{display:inline-block;background:#fff;border-radius:12px;padding:10px;line-height:0}
+.qr svg{width:200px;height:200px}
+code{background:var(--surface-2);padding:2px 8px;border-radius:999px;font-size:13px}
+.pay .pdf{color:var(--ink);font-weight:700}
+.by{margin-top:18px;font-size:12px}
+.by a{color:var(--muted);text-decoration:none;font-weight:700}
+"""
+
+PAY_BODY = """<main class="pay"><div class="card">
 <h1>{biz}</h1><div class="muted">{noun} {number}</div>
 <div class="amt">₹{amount}</div><div class="muted">{label}</div>
 {pay}
-<p class="muted"><a href="{pdf}">Download {noun_lower} PDF</a></p>
-</div></main></body></html>"""
+<p class="muted"><a class="pdf" href="{pdf}">Download {noun_lower} PDF</a></p>
+</div><p class="by"><a href="/">Sent with Mannchaha</a></p></main>"""
 
 
 @app.get("/pay/{token}", response_class=HTMLResponse)
@@ -215,18 +224,19 @@ def pay_page(token: str):
         amount, label, paid = amount_due(db, q, c)
         if paid:
             label = "Paid"
-            pay = '<p class="amt" style="color:#0b7a47;font-size:22px">✅ Payment received. Thank you!</p>'
+            pay = '<p class="paid">✅ Payment received. Thank you!</p>'
         elif valid_vpa(c.upi_vpa):
             uri = upi_uri(c.upi_vpa, c.business_name, amount, f"{'Invoice' if invoice else 'Quote'} {q.number}")
-            pay = (f'<a class="btn" href="{html.escape(uri)}">Pay with any UPI app</a>'
+            pay = (f'<a class="btn green" href="{html.escape(uri)}">Pay with any UPI app</a>'
                    f'<div class="qr">{qr_svg(uri)}</div>'
                    f'<p class="muted">Or scan with any UPI app. UPI ID: <code>{html.escape(c.upi_vpa)}</code></p>')
         else:
             pay = f'<p class="muted">Please contact {html.escape(c.business_name)} at +{c.wa_phone} for payment details.</p>'
-        return PAY_PAGE.format(
+        body = PAY_BODY.format(
             biz=html.escape(c.business_name), noun=noun, noun_lower=noun.lower(), number=html.escape(q.number or ""), amount=inr(amount).removesuffix(".00"),
             label=html.escape(label), pay=pay, pdf=f"/q/{html.escape(token)}.pdf",
         )
+        return document(title=f"Pay {c.business_name}", body=body, extra_css=PAY_CSS)
 
 
 @app.get("/q/{token}.pdf")

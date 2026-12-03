@@ -55,29 +55,29 @@ export default function QuotesPage() {
   return (
     <>
       <PageHeader title="Quotes & invoices" subtitle="Everything made from your voice notes and paper bills." />
-      <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center">
-        <div className="inline-flex rounded-lg bg-muted p-[3px]">
+      <div className="mb-5 flex flex-col gap-3 lg:flex-row lg:items-center">
+        <div className="flex gap-2">
           {KINDS.map((k) => (
             <button
               key={k.value}
               onClick={() => setKind(k.value)}
               className={cn(
-                "rounded-md px-3 py-1 text-sm text-muted-foreground",
-                kind === k.value && "bg-background font-medium text-foreground shadow-sm",
+                "h-8 rounded-full bg-secondary px-4 text-sm font-medium transition-colors hover:bg-surface-hover",
+                kind === k.value && "bg-foreground font-bold text-background hover:bg-foreground",
               )}
             >
               {k.label}
             </button>
           ))}
         </div>
-        <NativeSelect value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status" className="sm:w-48">
+        <NativeSelect value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status" className="lg:w-52">
           {STATUSES.map((s) => (
             <option key={s.value} value={s.value}>{s.label}</option>
           ))}
         </NativeSelect>
         <div className="relative flex-1">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input value={text} onChange={(e) => setText(e.target.value)} placeholder="Customer, number, phone or site" className="pl-8" />
+          <Search className="pointer-events-none absolute top-1/2 left-4 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input value={text} onChange={(e) => setText(e.target.value)} placeholder="Customer, number, phone or site" className="pl-10" />
         </div>
       </div>
 
@@ -90,7 +90,7 @@ export default function QuotesPage() {
         <>
           <QuoteList items={items} />
           {more && (
-            <div className="mt-4 flex justify-center">
+            <div className="mt-6 flex justify-center">
               <Button variant="outline" onClick={() => setSize(size + 1)}>Load more</Button>
             </div>
           )}

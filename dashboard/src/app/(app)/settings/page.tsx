@@ -81,7 +81,7 @@ function SettingsForm({ initial, onSaved }: { initial: Profile; onSaved: (p: Pro
   return (
     <form onSubmit={save}>
       <PageHeader title="Settings" subtitle={`Logged in as ${phone(f.wa_phone)}`} />
-      <div className="grid max-w-3xl gap-6">
+      <div className="grid max-w-3xl gap-4 sm:gap-6">
         <Card>
           <CardHeader>
             <CardTitle>Business</CardTitle>
@@ -101,14 +101,14 @@ function SettingsForm({ initial, onSaved }: { initial: Profile; onSaved: (p: Pro
           </CardHeader>
           <CardContent className="grid gap-4 sm:grid-cols-2">
             <Field label="GST scheme">
-              <NativeSelect value={f.gst_scheme} onChange={(e) => set("gst_scheme", e.target.value as Profile["gst_scheme"])} className="h-9 w-full">
+              <NativeSelect value={f.gst_scheme} onChange={(e) => set("gst_scheme", e.target.value as Profile["gst_scheme"])} className="w-full">
                 <option value="regular">Regular</option>
                 <option value="composition">Composition</option>
                 <option value="unregistered">Not registered</option>
               </NativeSelect>
             </Field>
             <Field label="State">
-              <NativeSelect value={f.state_code} onChange={(e) => set("state_code", e.target.value)} className="h-9 w-full">
+              <NativeSelect value={f.state_code} onChange={(e) => set("state_code", e.target.value)} className="w-full">
                 {(data?.states ?? []).map((s) => <option key={s.code} value={s.code}>{s.name} ({s.code})</option>)}
               </NativeSelect>
             </Field>
@@ -141,11 +141,11 @@ function SettingsForm({ initial, onSaved }: { initial: Profile; onSaved: (p: Pro
                     key={m}
                     onClick={() => setMode(m)}
                     className={cn(
-                      "rounded-lg border p-3 text-left text-sm transition-colors hover:bg-muted/50",
-                      mode === m && "border-primary bg-primary/5 ring-1 ring-primary",
+                      "rounded-lg border-2 border-transparent bg-secondary p-3 text-left text-sm transition-colors hover:bg-surface-hover",
+                      mode === m && "border-primary bg-primary/10 hover:bg-primary/10",
                     )}
                   >
-                    <p className="font-medium">{title}</p>
+                    <p className="font-bold">{title}</p>
                     <p className="text-xs text-muted-foreground">{sub}</p>
                   </button>
                 ))}
@@ -160,15 +160,15 @@ function SettingsForm({ initial, onSaved }: { initial: Profile; onSaved: (p: Pro
 
             {mode === "stages" && (
               <div className="space-y-2">
-                <div className="hidden grid-cols-[1fr_80px_1fr_32px] gap-2 text-xs text-muted-foreground sm:grid">
+                <div className="hidden grid-cols-[1fr_80px_1fr_32px] gap-2 px-4 text-[11px] font-bold tracking-wider text-muted-foreground uppercase sm:grid">
                   <span>Stage</span><span className="text-right">%</span><span>Words you use for it</span><span />
                 </div>
                 {stages.map((s, i) => (
-                  <div key={i} className="grid grid-cols-[1fr_80px_32px] gap-2 sm:grid-cols-[1fr_80px_1fr_32px]">
+                  <div key={i} className="grid grid-cols-[1fr_80px_32px] items-center gap-2 sm:grid-cols-[1fr_80px_1fr_32px]">
                     <Input value={s.name} maxLength={40} onChange={(e) => setStages(stages.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} placeholder="Stage name" required />
                     <Input inputMode="decimal" value={s.percent} onChange={(e) => setStages(stages.map((x, j) => (j === i ? { ...x, percent: e.target.value } : x)))} className="text-right" required />
                     <Input value={s.aliases} onChange={(e) => setStages(stages.map((x, j) => (j === i ? { ...x, aliases: e.target.value } : x)))} placeholder="optional, e.g. carcass, material" className="col-span-2 row-start-2 sm:col-span-1 sm:row-start-auto" />
-                    <Button type="button" variant="ghost" size="icon-sm" className="mt-0.5" aria-label="Remove stage" disabled={stages.length <= 1}
+                    <Button type="button" variant="ghost" size="icon-sm" aria-label="Remove stage" disabled={stages.length <= 1}
                       onClick={() => setStages(stages.filter((_, j) => j !== i))}>
                       <Trash2 className="text-muted-foreground" />
                     </Button>
@@ -193,8 +193,8 @@ function SettingsForm({ initial, onSaved }: { initial: Profile; onSaved: (p: Pro
         </Card>
 
         <ErrorNote error={saveError} />
-        <div className="flex justify-end">
-          <Button type="submit" size="lg" disabled={saving || (mode === "stages" && stageTotal !== 100)}>{saving ? "Saving…" : "Save settings"}</Button>
+        <div className="sticky bottom-20 flex justify-end md:bottom-4">
+          <Button type="submit" size="lg" className="shadow-float" disabled={saving || (mode === "stages" && stageTotal !== 100)}>{saving ? "Saving…" : "Save settings"}</Button>
         </div>
       </div>
     </form>

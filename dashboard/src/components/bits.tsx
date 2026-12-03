@@ -15,7 +15,7 @@ const TONE: Record<string, string> = {
 export function StatusBadge({ status, className }: { status: string; className?: string }) {
   const s = STATUS[status] ?? { label: status, tone: "neutral" as const };
   return (
-    <span className={cn("inline-flex h-5 items-center rounded-full px-2 text-xs font-medium whitespace-nowrap", TONE[s.tone], className)}>
+    <span className={cn("inline-flex h-5 items-center rounded-full px-2 text-[11px] font-bold whitespace-nowrap", TONE[s.tone], className)}>
       {s.label}
     </span>
   );
@@ -23,10 +23,10 @@ export function StatusBadge({ status, className }: { status: string; className?:
 
 export function PageHeader({ title, subtitle, actions }: { title: string; subtitle?: React.ReactNode; actions?: React.ReactNode }) {
   return (
-    <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
+    <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
       <div className="min-w-0">
-        <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">{title}</h1>
-        {subtitle && <p className="mt-1 text-sm text-muted-foreground">{subtitle}</p>}
+        <h1 className="text-3xl font-extrabold tracking-tight text-balance sm:text-4xl">{title}</h1>
+        {subtitle && <p className="mt-1.5 text-sm text-muted-foreground">{subtitle}</p>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
@@ -35,8 +35,8 @@ export function PageHeader({ title, subtitle, actions }: { title: string; subtit
 
 export function Empty({ title, children }: { title: string; children?: React.ReactNode }) {
   return (
-    <div className="rounded-xl border border-dashed p-8 text-center">
-      <p className="font-medium">{title}</p>
+    <div className="rounded-lg bg-card px-6 py-12 text-center">
+      <p className="text-lg font-bold">{title}</p>
       {children && <div className="mt-1 text-sm text-muted-foreground">{children}</div>}
     </div>
   );
@@ -46,7 +46,7 @@ export function LoadingRows({ rows = 4 }: { rows?: number }) {
   return (
     <div className="space-y-2">
       {Array.from({ length: rows }, (_, i) => (
-        <Skeleton key={i} className="h-12 w-full" />
+        <Skeleton key={i} className="h-14 w-full" />
       ))}
     </div>
   );
@@ -55,7 +55,7 @@ export function LoadingRows({ rows = 4 }: { rows?: number }) {
 export function ErrorNote({ error }: { error: unknown }) {
   if (!error) return null;
   return (
-    <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
+    <div role="alert" className="rounded-lg bg-destructive/10 px-4 py-3 text-sm font-medium text-destructive">
       {error instanceof Error ? error.message : "Something went wrong."}
     </div>
   );
@@ -66,10 +66,20 @@ export function NativeSelect({ className, ...props }: React.ComponentProps<"sele
   return (
     <select
       className={cn(
-        "h-8 rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive dark:bg-input/30",
+        "h-10 cursor-pointer rounded-full border border-transparent bg-secondary px-4 text-sm outline-none hover:border-input focus-visible:border-foreground aria-invalid:border-destructive",
         className,
       )}
       {...props}
     />
+  );
+}
+
+/** Small uppercase heading above a section, with an optional "see all" link on the right. */
+export function SectionTitle({ children, action }: { children: React.ReactNode; action?: React.ReactNode }) {
+  return (
+    <div className="mb-3 flex items-end justify-between gap-3">
+      <h2 className="text-xl font-bold tracking-tight">{children}</h2>
+      {action && <div className="text-xs font-bold tracking-wider text-muted-foreground uppercase hover:text-foreground">{action}</div>}
+    </div>
   );
 }

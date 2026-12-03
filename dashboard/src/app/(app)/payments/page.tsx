@@ -37,54 +37,54 @@ export default function PaymentsPage() {
     <>
       <PageHeader
         title="Payments"
-        subtitle={data ? <>Customers owe you <span className="font-semibold text-foreground">{inr(data.total_due)}</span></> : " "}
+        subtitle={data ? <>Customers owe you <span className="text-base font-extrabold text-brand-ink">{inr(data.total_due)}</span></> : " "}
       />
       <ErrorNote error={error} />
       {!data ? <LoadingRows rows={5} /> : (
-        <div className="grid gap-6 lg:grid-cols-[1fr_360px]">
+        <div className="grid gap-10 lg:grid-cols-[1fr_340px] lg:gap-8">
           <section>
-            <h2 className="text-sm font-semibold">Next payment on each job</h2>
-            <p className="mb-2 text-xs text-muted-foreground">Invoices you sent, and the next stage of each accepted quote.</p>
+            <h2 className="text-xl font-bold tracking-tight">Next payment on each job</h2>
+            <p className="mt-1 mb-3 text-sm text-muted-foreground">Invoices you sent, and the next stage of each accepted quote.</p>
             {data.dues.length === 0 ? (
               <Empty title="Nothing due">When a customer accepts a quote or you send an invoice, it shows up here.</Empty>
             ) : (
-              <ul className="divide-y overflow-hidden rounded-xl border bg-card">
+              <ul className="rounded-lg bg-card p-2">
                 {data.dues.map((d) => (
-                  <li key={`${d.kind}-${d.ref_id}`} className="flex flex-wrap items-center gap-3 px-4 py-3">
+                  <li key={`${d.kind}-${d.ref_id}`} className="flex flex-wrap items-center gap-3 rounded-md px-3 py-3 transition-colors hover:bg-surface-hover">
                     <div className="min-w-0 flex-1">
-                      <p className="truncate font-medium">{d.who}</p>
+                      <p className="truncate font-bold">{d.who}</p>
                       <p className="truncate text-xs text-muted-foreground">
-                        <Link href={`/quotes/${d.quote_id}`} className="hover:underline">{d.label}</Link>
+                        <Link href={`/quotes/${d.quote_id}`} className="hover:text-foreground hover:underline">{d.label}</Link>
                         {d.since && ` · since ${date(d.since)}`}
                       </p>
                     </div>
-                    <p className="font-semibold tabular-nums">{inr(d.amount)}</p>
-                    <Button size="sm" variant="outline" onClick={() => setConfirming(d)}>Received</Button>
+                    <p className="text-base font-extrabold tabular-nums">{inr(d.amount)}</p>
+                    <Button size="sm" onClick={() => setConfirming(d)}>Received</Button>
                   </li>
                 ))}
               </ul>
             )}
-            <p className="mt-2 text-xs text-muted-foreground">
+            <p className="mt-3 text-xs text-muted-foreground">
               Marking a payment as received stops its WhatsApp reminders. The customer is not messaged.
             </p>
 
             {data.upcoming.length > 0 && (
               <>
-                <h2 className="mt-8 mb-2 text-sm font-semibold">Later stages (when the work is done)</h2>
-                <ul className="divide-y overflow-hidden rounded-xl border bg-card">
+                <h2 className="mt-10 mb-3 text-xl font-bold tracking-tight">Later stages <span className="text-base font-medium text-muted-foreground">(when the work is done)</span></h2>
+                <ul className="rounded-lg bg-card p-2">
                   {data.upcoming.map((u) => (
-                    <li key={u.milestone_id} className="flex items-center gap-3 px-4 py-3 text-sm">
+                    <li key={u.milestone_id} className="flex items-center gap-3 rounded-md px-3 py-3 text-sm transition-colors hover:bg-surface-hover">
                       <div className="min-w-0 flex-1">
-                        <p className="truncate font-medium">{u.who}</p>
+                        <p className="truncate font-bold">{u.who}</p>
                         <p className="truncate text-xs text-muted-foreground">
-                          {u.name} {u.percent}% · <Link href={`/quotes/${u.quote_id}`} className="hover:underline">quote {u.quote_number}</Link>
+                          {u.name} {u.percent}% · <Link href={`/quotes/${u.quote_id}`} className="hover:text-foreground hover:underline">quote {u.quote_number}</Link>
                         </p>
                       </div>
-                      <p className="tabular-nums">{inr(u.amount)}</p>
+                      <p className="font-bold tabular-nums">{inr(u.amount)}</p>
                     </li>
                   ))}
                 </ul>
-                <p className="mt-2 text-xs text-muted-foreground">
+                <p className="mt-3 text-xs text-muted-foreground">
                   Tell the bot on WhatsApp when a stage is done (e.g. &quot;carcass ho gaya&quot;) and it will make the invoice.
                 </p>
               </>
@@ -100,10 +100,10 @@ export default function PaymentsPage() {
                     {data.recent_paid.map((r, i) => (
                       <li key={i} className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
-                          <p className="truncate font-medium">{r.who}</p>
+                          <p className="truncate font-bold">{r.who}</p>
                           <p className="truncate text-xs text-muted-foreground">{r.label} · {date(r.paid_at)}</p>
                         </div>
-                        <p className="shrink-0 tabular-nums text-[var(--good)]">{inr(r.amount)}</p>
+                        <p className="shrink-0 font-bold tabular-nums text-[var(--good)]">{inr(r.amount)}</p>
                       </li>
                     ))}
                   </ul>

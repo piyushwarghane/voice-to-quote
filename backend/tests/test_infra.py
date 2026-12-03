@@ -340,3 +340,15 @@ def test_privacy_page_is_public_and_names_contact(monkeypatch):
         monkeypatch.setattr(settings, "privacy_contact_email", "a<b>@example.com")
         r = client.get("/privacy")
         assert 'href="mailto:a&lt;b&gt;@example.com"' in r.text  # escaped
+
+
+def test_public_pages_share_the_responsive_light_and_dark_style():
+    from app import main
+
+    with TestClient(main.app) as client:
+        for path in ("/", "/privacy"):
+            r = client.get(path)
+            assert 'name="viewport" content="width=device-width,initial-scale=1"' in r.text  # phone layout
+            assert "@media (prefers-color-scheme:dark)" in r.text  # dark mode follows the device
+            assert 'class="nav"' in r.text and 'href="/privacy"' in r.text
+            assert "<script" not in r.text and "fonts.googleapis" not in r.text  # nothing third-party

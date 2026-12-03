@@ -6,20 +6,28 @@ Keep it true to what the code does: if a new processor or data type is added, up
 import html
 
 from .config import settings
+from .web_style import dashboard_url, document, footer, top_nav
 
 UPDATED = "3 December 2026"
 
-_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Privacy policy · Mannchaha</title>
-<style>
-body{{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;background:#f4f6f9;color:#1c2430;line-height:1.55}}
-main{{max-width:720px;margin:0 auto;padding:24px 16px 48px}}
-.card{{background:#fff;border-radius:14px;padding:20px 22px;box-shadow:0 1px 4px rgba(0,0,0,.08)}}
-h1{{font-size:24px;margin:0 0 4px}} h2{{font-size:17px;margin:26px 0 6px}}
-.muted{{color:#5b6675;font-size:14px}} ul{{padding-left:20px}} li{{margin:4px 0}}
-</style></head><body><main><div class="card">
+_CSS = """
+.doc{max-width:760px;margin:0 auto;padding:40px 20px 24px}
+.doc header{padding:32px 0 28px}
+.doc h1{font-size:clamp(40px,7vw,64px);font-weight:900;letter-spacing:-.04em}
+.doc .card{padding:clamp(22px,4vw,40px);font-size:16px;line-height:1.65}
+.doc h2{font-size:22px;font-weight:800;margin:34px 0 8px}
+.doc .card>h2:first-child{margin-top:0}
+.doc ul{padding-left:22px}.doc li{margin:6px 0}
+.doc a{color:var(--ink);font-weight:700}
+.hero-wash{position:absolute;inset:0 0 auto 0;height:360px;pointer-events:none;z-index:-1;
+background:linear-gradient(180deg,rgba(30,215,96,.22),transparent)}
+"""
+
+_PAGE = """{nav}<div class="hero-wash"></div><main class="doc">
+<header><p class="eyebrow">Mannchaha</p>
 <h1>Privacy policy</h1>
-<p class="muted">Mannchaha · last updated {updated}</p>
+<p class="muted">Mannchaha · last updated {updated}</p></header>
+<div class="card">
 
 <p>Mannchaha is a WhatsApp service that helps contractors turn voice notes and photos into quotations
 and GST invoices, send them to their customers, and keep track of payments. This page explains what
@@ -81,7 +89,7 @@ codes are hashed, and error reports never include message contents.</p>
 
 <h2>Changes</h2>
 <p>If we change this policy we will update the date at the top of this page.</p>
-</div></main></body></html>"""
+</div></main>{footer}"""
 
 
 def privacy_page() -> str:
@@ -91,4 +99,6 @@ def privacy_page() -> str:
         contact = f'email <a href="mailto:{e}">{e}</a>'
     else:
         contact = "send a message to the Mannchaha WhatsApp number"
-    return _PAGE.format(updated=UPDATED, contact=contact)
+    dash = dashboard_url(settings.public_base_url)
+    body = _PAGE.format(updated=UPDATED, contact=contact, nav=top_nav(dash), footer=footer(dash))
+    return document(title="Privacy policy · Mannchaha", body=body, extra_css=_CSS)

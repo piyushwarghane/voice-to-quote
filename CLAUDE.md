@@ -46,6 +46,7 @@ A WhatsApp-only quoting product for small Indian contractors (interiors, modular
 | File | Role |
 |---|---|
 | `main.py` | FastAPI webhook: verify, `X-Hub-Signature-256` check, then the dedupe row and a job are written in **one transaction** (no work in the request). Also admin routes (`X-Admin-Token`), `/pay/{token}`, `/q/{token}.pdf`, and the public pages `/` (`site.py`, home page for Meta's business checks) and `/privacy` (`privacy.py`) |
+| `web_style.py` | Shared CSS, logo, nav and footer for the public HTML pages (`site.py`, `privacy.py`, `/pay/{token}`); light/dark via `prefers-color-scheme`, no JS or web fonts |
 | `jobs.py`, `worker.py` | Durable DB job queue: at-least-once, retries with backoff then `dead`, `run_at` scheduling (for Phase 4 nudges), jobs with the same `key` (sender phone) run one at a time in order. Kinds: `wa_inbound`, `wa_status`, `quote_nudge`, `payment_reminder` (the last two are scheduled with `run_at` and re-check the quote's status when they run). Worker runs in-app by default |
 | `db.py`, `../migrations/` | Engine, naming convention, `migrate()` = `alembic upgrade head` (run at startup) |
 | `storage.py` | `Storage` Protocol: `LocalStorage` (dev) / `S3Storage` (AWS or R2). Keys `media/{contractor}/…`, `pdfs/{contractor}/…`; DB stores keys, never paths |
@@ -72,6 +73,8 @@ A WhatsApp-only quoting product for small Indian contractors (interiors, modular
 | `pipeline/states.py`, `pipeline/phone.py` | GST state codes from a state name (place of supply); Indian mobile → E.164 digits |
 
 Dashboard (`../dashboard/`): Next.js 16 + Tailwind 4 + shadcn/ui (Base UI) + SWR. Client-side pages that use `src/lib/api.ts`. Components that read the URL must sit inside `<Suspense>` (Cache Components). See `dashboard/README.md`.
+
+**Design:** follow `DESIGN.md` (repo root) for all UI work, dashboard and public pages alike: dark-first with light mode, one green accent, pill controls, bold compact type, mobile-first. Use the theme tokens (Tailwind classes such as `bg-card`, `bg-surface-hover`, `text-brand-ink`, or the CSS variables in `app/web_style.py`), not new hex values. Load the `tailwind-4-docs` skill before Tailwind changes.
 
 Dependencies are injected through Protocols. Tests use the fakes in `tests/test_flow.py`; keep new external services behind a Protocol the same way.
 
