@@ -17,8 +17,12 @@ class MatchResult:
     question: str | None
 
 
+def _norm(s: str) -> str:
+    return " ".join((s or "").lower().split())
+
+
 def _candidates(r: RateItem) -> list[str]:
-    names = [r.name, *r.alias_list()]
+    names = r.match_names()
     return [n.lower() for n in names if n]
 
 
@@ -31,6 +35,14 @@ def _score(query: str, r: RateItem) -> float:
 def match_item(item: ExtractedItem, rate_card: list[RateItem], threshold: float) -> MatchResult:
     if not rate_card:
         return MatchResult(None, 0.0, f"'{item.description}' aapke rate card mein nahi hai. Rate kya lagayein?")
+
+    # Exactly one row's name or one of the contractor's own aliases: that row, even when short suggested
+    # aliases of other rows ("loft", "tiles") tie on fuzzy scores. Suggested (auto) aliases never get this
+    # priority, so a wrong suggestion can only lead to a question, never to another row's price.
+    said = _norm(item.description)
+    exact = [r for r in rate_card if said in {_norm(n) for n in (r.name, *r.alias_list())}]
+    if len(exact) == 1:
+        return MatchResult(exact[0], 100.0, None)
 
     queries = [item.description.lower()]
     if item.material:

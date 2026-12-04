@@ -43,6 +43,9 @@ class RateItem(Base):
     contractor_id: Mapped[int] = mapped_column(ForeignKey("contractors.id"), index=True)
     name: Mapped[str] = mapped_column(String(200))
     aliases: Mapped[str] = mapped_column(Text, default="")  # '|' separated, e.g. "khidki|sliding window"
+    # Hinglish/Marathi names suggested by the LLM (app/aliases.py), '|' separated. Kept apart from `aliases`
+    # (the contractor's own, never overwritten). NULL = not generated yet; "" = generated, none kept.
+    auto_aliases: Mapped[str | None] = mapped_column(Text, nullable=True)
     category: Mapped[str] = mapped_column(String(100), default="")
     uom: Mapped[str] = mapped_column(String(20))  # canonical: sqft sqm rft rmt nos kw point lumpsum kg ...
     rate: Mapped[Decimal] = mapped_column(Numeric(12, 2))
@@ -53,6 +56,13 @@ class RateItem(Base):
 
     def alias_list(self) -> list[str]:
         return [a.strip() for a in self.aliases.split("|") if a.strip()]
+
+    def auto_alias_list(self) -> list[str]:
+        return [a.strip() for a in (self.auto_aliases or "").split("|") if a.strip()]
+
+    def match_names(self) -> list[str]:
+        """Everything a spoken item may be matched against: the name, the contractor's aliases, then auto ones."""
+        return [self.name, *self.alias_list(), *self.auto_alias_list()]
 
 
 class Quote(Base):

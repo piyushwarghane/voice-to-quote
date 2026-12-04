@@ -54,7 +54,7 @@ from app.config import settings
 from app.db import SessionLocal
 from app.jobs import PAYMENT_REMINDER as PAYMENT_REMINDER_JOB
 from app.jobs import QUOTE_NUDGE, WA_INBOUND, enqueue
-from app import ledger, lifecycle, receipts, signup
+from app import aliases, ledger, lifecycle, receipts, signup
 from app.payments.upi_sms import amount_of, parse_upi_sms
 from app.ledger import INVOICE_SENT_STATES, Due, PaymentError, milestones_of  # noqa: F401  (re-exported)
 from app.models import (Contractor, InboundMessage, Job, Milestone, OutboundMessage, PendingMedia, Quote,
@@ -387,7 +387,7 @@ class Conversation:
         await self.wa.send_text(c.wa_phone, "⏳ Quote bana raha hoon...")
         media = self._pending_media(db, c)
         images = [(await self.storage.get(m.storage_key), m.mime) for m in media]
-        extraction = await self.llm.extract(text, images, [r.name for r in c.rate_items])
+        extraction = await self.llm.extract(text, images, [aliases.card_label(r) for r in c.rate_items])
         quote = Quote(contractor_id=c.id, status="awaiting_confirm", transcript=text)
         db.add(quote)
         db.flush()
@@ -561,7 +561,10 @@ class Conversation:
 
     # ---------- core steps ----------
     async def _reprice_and_readback(self, db: Session, c: Contractor, quote: Quote, extraction: Extraction) -> None:
-        lines, questions = price_extraction(extraction, list(c.rate_items), settings.match_threshold)
+        old_lines = quote.lines
+        rows = list(c.rate_items)
+        lines, questions = price_extraction(extraction, rows, settings.match_threshold)
+        learned = aliases.learn(db, rows, old_lines, extraction.items, lines, settings.match_threshold)
         # Place of supply = site state (gst-rules rule 1). An unrecognised state is a question, never a guess.
         site_code = state_code(extraction.site_state)
         if extraction.site_state and site_code is None:
@@ -578,6 +581,8 @@ class Conversation:
 
         totals = compute_totals(lines, c.state_code, quote.site_state_code, c.gst_scheme)
         body = build_readback(quote.customer_name, lines, questions, totals, state_name(quote.site_state_code))
+        if learned:
+            body += "\n\n📒 Yaad rakh liya: " + ", ".join(f"'{w}' = {r.name}" for w, r in learned)
         await self._send_readback(c, quote, body)
 
     async def _send_readback(self, c: Contractor, quote: Quote, body: str) -> None:
@@ -708,9 +713,12 @@ class Conversation:
                                              hsn_sac=(p.get("hsn_sac") or "")[:10], gst_rate=gst))
                 added += 1
         draft.status = "applied"
+        db.flush()
+        aliases.request_fill(db, c.id)
         db.commit()
         await self.wa.send_text(c.wa_phone, f"✅ Rate card save ho gaya: {added} naye, {updated} update. "
-                                            "Ab site ka voice note bhejiye, quote isi rate se banega.")
+                                            "Items ke Hinglish/Marathi naam (jaise almari, kapat, otta) bhi apne aap "
+                                            "jod raha hoon.\nAb site ka voice note bhejiye, quote isi rate se banega.")
 
     async def _confirm(self, db: Session, c: Contractor, quote: Quote) -> None:
         if quote.questions:
@@ -1206,6 +1214,12 @@ class Conversation:
         db.commit()
         await self.wa.send_text(c.wa_phone, f"♻️ Quote {q.number} phir se {settings.quote_valid_days} din ke liye valid. "
                                             f"{q.customer_name or 'Customer'} ab apne purane message se Accept kar sakte hain.")
+
+    async def fill_aliases(self, contractor_id: int) -> None:
+        """Job handler: Hinglish/Marathi aliases for the contractor's new rate-card rows (app/aliases.py). Sends
+        nothing; raises on an LLM error so the queue retries."""
+        with self.session_factory() as db:
+            await aliases.fill(self.llm, db, contractor_id)
 
     async def expire_quote(self, quote_id: int) -> None:
         """Job handler: an unanswered quote reaches its expiry. The contractor is told inside their 24 h

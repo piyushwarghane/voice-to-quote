@@ -10,14 +10,17 @@ How a case is checked: prod log, DB rows, PDFs. Time-based jobs are pulled forwa
 
 | ID | Case | Result | Notes |
 |---|---|---|---|
-| S1 | "Hi" from an unregistered number → register offer with ✅ Register karo / ❌ Nahi |  |  |
+| S1 | "Hi" from an unregistered number → register offer with ✅ Register karo / ❌ Nahi | ✅ Pass | 2026-12-04, both numbers; all jobs `done`, no errors |
 | S2 | ❌ Nahi → polite reply; "Hi" again → offer again |  |  |
-| S3 | Full signup: business name, owner name, state, GST scheme (+ GSTIN), UPI ID → summary (no advance question) → ✅ → account created with no advance, welcome (rate card + optional advance in Settings) + how-to hint |  |  |
-| S4 | Wrong answers: 1-letter name, unknown state, malformed GSTIN, GSTIN of another state, bad UPI ID → error, same question again |  |  |
+| S3 | Full signup: business name, owner name, state, GST scheme (+ GSTIN), UPI ID → summary (no advance question) → ✅ → account created with no advance, welcome (rate card + optional advance in Settings) + how-to hint | ✅ Pass | Contractor 1 (917778880166): regular, GSTIN 27AASPW3034G1ZB, UPI skipped. Contractor 2 (919503522774): unregistered, UPI set. Advance empty on both |
+| S4 | Wrong answers: 1-letter name, unknown state, malformed GSTIN, GSTIN of another state, bad UPI ID → error, same question again | ✅ Pass (partly) | Checked on the phone 2026-12-04: one-letter name, made-up state, UPI without @. Still to check: malformed GSTIN, GSTIN of another state |
 | S5 | Voice note / photo during signup → "likhkar jawab dijiye", question repeated |  |  |
 | S6 | ✏️ Dobara bharo → starts again; "cancel" mid-way → dropped |  |  |
-| S7 | Rate list PDF (`backend/samples/rate_card_home_interiors.pdf`) + "rate card banao" → 33 rows proposed (2 lump-sum skipped) → save |  |  |
+| S7 | Rate list PDF (`backend/samples/rate_card_home_interiors.pdf`) + "rate card banao" → 33 rows proposed (2 lump-sum skipped) → save | ✅ Pass | 2026-12-04, contractor 2: Claude read the PDF in 19 s; 33 rows saved, names, units and rates all exact; 2 lump-sum rows skipped as designed. Imported rows have no HSN (not printed on the PDF) and no aliases (not read from photos/PDFs): add aliases on the dashboard rate card if Hinglish names don't match |
 | S8 | Dashboard login with the new account (`login_otp` or text code) |  |  |
+| S9 | After deploy + backfill: dashboard rate card shows "Also:" suggestions on the 33 items (kapat, otta, devghar…); removing one and saving keeps it removed |  |  |
+| S10 | Voice note with Hinglish names ("do kapat 7 by 8, devghar, khidki 4 by 5") → matched rows or a "sliding ya hinged?" question, never a wrong row |  |  |
+| S11 | A word not on the card ("chaukat"): answer with the card item → read-back says "📒 Yaad rakh liya"; next quote with that word matches directly |  |  |
 
 ### A1. Onboarding and basics (C)
 

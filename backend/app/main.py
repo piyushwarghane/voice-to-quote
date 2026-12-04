@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from app import aliases
 from app.config import settings
 from app.dashboard_api import check_profile
 from app.dashboard_api import router as dashboard_router
@@ -384,6 +385,8 @@ async def replace_rate_card(phone: str, file: UploadFile):
             raise HTTPException(422, str(e)) from None
         c.rate_items.clear()
         c.rate_items.extend(items)
+        db.flush()
+        aliases.request_fill(db, c.id)
         db.commit()
         return {"items": len(items)}
 
@@ -396,7 +399,7 @@ def get_rate_card(phone: str):
             raise HTTPException(404, "contractor not found")
         rows = db.scalars(select(RateItem).where(RateItem.contractor_id == c.id)).all()
         return [
-            {"name": r.name, "aliases": r.alias_list(), "uom": r.uom, "rate": str(r.rate),
+            {"name": r.name, "aliases": r.alias_list(), "auto_aliases": r.auto_alias_list(), "uom": r.uom, "rate": str(r.rate),
              "hsn_sac": r.hsn_sac, "gst_rate": str(r.gst_rate)}
             for r in rows
         ]

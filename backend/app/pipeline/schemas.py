@@ -111,3 +111,13 @@ class PaymentProof(BaseModel):
     payer_name: str | None = Field(description="Who paid (name or UPI ID), as shown. Null if not shown.")
     upi_ref: str | None = Field(description="UPI reference / UTR / transaction ID, as shown. Null if not shown.")
     note: str | None = Field(description="The payment's note or message (e.g. 'Quote Q/26-27/0007'), as shown.")
+
+
+# ---------- Rate card aliases (app/aliases.py) ----------
+class ItemAliases(BaseModel):
+    id: int = Field(description="The item's id, exactly as given")
+    aliases: list[str] = Field(description="Other names people say for this item (may be empty)")
+
+
+class AliasSuggestions(BaseModel):
+    items: list[ItemAliases] = Field(description="One entry per item given, same ids")

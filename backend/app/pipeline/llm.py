@@ -10,7 +10,7 @@ from typing import Protocol
 import anthropic
 
 from app.config import settings
-from app.pipeline.schemas import BillReplyDecision, Extraction, PaperBill, PaymentProof, ReplyDecision
+from app.pipeline.schemas import AliasSuggestions, BillReplyDecision, Extraction, PaperBill, PaymentProof, ReplyDecision
 
 log = logging.getLogger(__name__)
 
@@ -100,6 +100,25 @@ a UPI app (PhonePe, Google Pay, Paytm, BHIM, a bank app) or a bank SMS. Report w
   value that isn't visible; use null.
 """
 
+ALIAS_SYSTEM = """You help match an Indian contractor's spoken site notes to their rate card. For each rate-card
+item, list the other names that contractors, site workers and customers in India (mostly Maharashtra) actually
+say for it, so a voice note saying "almari" or "kapat" can be matched to "Hinged wardrobe".
+
+Rules:
+- Hindi, Marathi and Hinglish words written in Roman letters the way people type or speech-to-text writes them
+  (almari, kapat, otta, khidki, darwaza, jaali, devghar), plus the same word in Devanagari when common
+  (अलमारी, कपाट). Common English trade names and short forms too (POP, carcass, platform).
+- At most 6 per item. Only names that mean this item; leave the list empty if there are none.
+- Never repeat the item's own name, never add sizes, prices, units, brands or materials alone, and never
+  generic words (kaam, work, fitting, item, material, labour, set).
+- Only names that mean THIS item, not another item in the list: in Maharashtra "platform" / "otta" is the
+  kitchen countertop, not the base cabinet; a "light point" is an electrical point, not a light fixture.
+- Skip one-word names that are just a part of other items' names in the list ("tiles" when there are floor
+  and bathroom tile items, "paint", "point", "loft"), and never use one item's name for another.
+- If a name fits two items equally (e.g. "almari" for sliding and hinged wardrobes), give it to both.
+- Return every id you were given, unchanged.
+"""
+
 
 class LLM(Protocol):
     async def extract(self, transcript: str, images: list[tuple[bytes, str]], rate_card_names: list[str]) -> Extraction:
@@ -116,6 +135,10 @@ class LLM(Protocol):
 
     async def read_payment(self, images: list[tuple[bytes, str]]) -> PaymentProof:
         """A UPI payment screenshot: (bytes, mime) pairs."""
+        ...
+
+    async def suggest_aliases(self, items: list[dict]) -> AliasSuggestions:
+        """`items`: [{"id", "name", "uom", "category"}]. Other names people say for each item."""
         ...
 
 
@@ -232,4 +255,13 @@ class ClaudeLLM:
         return await self._parse(
             model=settings.anthropic_reply_model, system=PAYMENT_SYSTEM, content=content, fmt=PaymentProof,
             effort="low",
+        )
+
+    async def suggest_aliases(self, items: list[dict]) -> AliasSuggestions:
+        listing = NL.join(f"{i['id']}: {i['name']} (unit {i['uom']}{', ' + i['category'] if i.get('category') else ''})"
+                          for i in items)
+        return await self._parse(
+            model=settings.anthropic_reply_model, system=ALIAS_SYSTEM,
+            content=[{"type": "text", "text": f"Rate-card items (id: name):{NL}{listing}"}],
+            fmt=AliasSuggestions, effort="low",
         )

@@ -167,6 +167,8 @@ export type RateRow = {
   id: number | null;
   name: string;
   aliases: string[];
+  /** Hinglish/Marathi names suggested automatically; the contractor can remove them. Absent on new rows. */
+  auto_aliases?: string[];
   category: string;
   uom: string;
   rate: string;

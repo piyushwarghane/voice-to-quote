@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
-import { Download, Plus, Search, Trash2, Upload } from "lucide-react";
+import { Download, Plus, Search, Trash2, Upload, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,6 +19,8 @@ const toEdit = (r: RateRow): EditRow => ({ ...r, key: `r${nextKey++}`, aliases: 
 const toApi = (r: EditRow): RateRow => ({
   id: r.id, name: r.name, category: r.category, uom: r.uom, rate: r.rate, hsn_sac: r.hsn_sac, gst_rate: r.gst_rate,
   aliases: r.aliases.split(",").map((a) => a.trim()).filter(Boolean),
+  // Suggested names the contractor kept (only removal is possible); new rows get theirs after saving.
+  ...(r.id !== null && r.auto_aliases ? { auto_aliases: r.auto_aliases } : {}),
 });
 const blank = (): EditRow => toEdit({ id: null, name: "", aliases: [], category: "", uom: "nos", rate: "", hsn_sac: "", gst_rate: "18" });
 const sameItem = (a: { name: string; uom: string }, b: { name: string; uom: string }) =>
@@ -50,7 +52,9 @@ export default function RateCardPage() {
   const shown = useMemo(() => {
     const s = filter.trim().toLowerCase();
     if (!rows || !s) return rows ?? [];
-    return rows.filter((r) => [r.name, r.aliases, r.category, r.hsn_sac].some((v) => v.toLowerCase().includes(s)));
+    return rows.filter((r) =>
+      [r.name, r.aliases, (r.auto_aliases ?? []).join(" "), r.category, r.hsn_sac].some((v) => v.toLowerCase().includes(s)),
+    );
   }, [rows, filter]);
 
   function change(fn: (rs: EditRow[]) => EditRow[]) {
@@ -74,6 +78,10 @@ export default function RateCardPage() {
 
   function remove(key: string) {
     change((rs) => rs.filter((r) => r.key !== key));
+  }
+
+  function removeAuto(key: string, alias: string) {
+    change((rs) => rs.map((r) => (r.key === key ? { ...r, auto_aliases: (r.auto_aliases ?? []).filter((a) => a !== alias) } : r)));
   }
 
   function discard() {
@@ -205,7 +213,30 @@ export default function RateCardPage() {
                       {cell("name", { placeholder: "e.g. Aluminium sliding window", className: "min-w-72 font-medium" })}
                       {Object.values(er).length > 0 && <p className="px-2.5 pb-1 text-xs text-destructive">{Object.values(er).join(" · ")}</p>}
                     </td>
-                    <td className="px-1 py-1">{cell("aliases", { placeholder: "khidki, window" , className: "min-w-44"})}</td>
+                    <td className="px-1 py-1">
+                      {cell("aliases", { placeholder: "khidki, window", className: "min-w-44" })}
+                      {(r.auto_aliases ?? []).length > 0 && (
+                        <div
+                          className="flex max-w-64 flex-wrap items-center gap-1 px-2.5 pb-1.5"
+                          title="Suggested automatically so voice notes match this item"
+                        >
+                          <span className="text-[11px] text-muted-foreground">Also:</span>
+                          {(r.auto_aliases ?? []).map((a) => (
+                            <span key={a} className="inline-flex items-center gap-0.5 rounded-full bg-secondary py-0.5 pr-0.5 pl-2 text-[11px] font-medium">
+                              {a}
+                              <button
+                                type="button"
+                                aria-label={`Remove ${a}`}
+                                onClick={() => removeAuto(r.key, a)}
+                                className="rounded-full p-0.5 text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+                              >
+                                <X className="size-3" />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </td>
                     <td className="px-1 py-1">{cell("category", { className: "w-32" })}</td>
                     <td className="px-1 py-1">
                       <NativeSelect value={r.uom} onChange={(e) => edit(r.key, "uom", e.target.value)} aria-invalid={!!er.uom || undefined} className="h-9 w-28 rounded-md bg-transparent px-2.5">

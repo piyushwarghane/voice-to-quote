@@ -12,7 +12,7 @@ import signal
 
 from app.config import settings
 from app.conversation import Conversation, Inbound, StatusUpdate
-from app.jobs import PAYMENT_REMINDER, QUOTE_EXPIRE, QUOTE_NUDGE, WA_INBOUND, WA_STATUS, Handler, Worker
+from app.jobs import PAYMENT_REMINDER, QUOTE_EXPIRE, QUOTE_NUDGE, RATE_ALIASES, WA_INBOUND, WA_STATUS, Handler, Worker
 
 log = logging.getLogger(__name__)
 
@@ -34,8 +34,11 @@ def build_handlers(conversation: Conversation) -> dict[str, Handler]:
     async def quote_expire(payload: dict) -> None:
         await conversation.expire_quote(payload["quote_id"])
 
+    async def rate_aliases(payload: dict) -> None:
+        await conversation.fill_aliases(payload["contractor_id"])
+
     return {WA_INBOUND: wa_inbound, WA_STATUS: wa_status, QUOTE_NUDGE: quote_nudge, PAYMENT_REMINDER: payment_reminder,
-            QUOTE_EXPIRE: quote_expire}
+            QUOTE_EXPIRE: quote_expire, RATE_ALIASES: rate_aliases}
 
 
 def build_worker(conversation: Conversation) -> Worker:

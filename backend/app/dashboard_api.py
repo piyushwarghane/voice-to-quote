@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app import auth, ledger, lifecycle, receipts
+from app import aliases as alias_gen, auth, ledger, lifecycle, receipts
 from app.config import settings
 from app.db import SessionLocal
 from app.metrics import contractor_metrics
@@ -197,6 +197,8 @@ class RateRowIn(BaseModel):
     id: int | None = None
     name: str = ""
     aliases: list[str] = []
+    # The suggested aliases the contractor kept (a subset of what GET returned); None = leave them as they are.
+    auto_aliases: list[str] | None = None
     category: str = ""
     uom: str = ""
     rate: str = ""
@@ -209,7 +211,8 @@ class RateCardIn(BaseModel):
 
 
 def _row_out(r: RateItem) -> dict:
-    return {"id": r.id, "name": r.name, "aliases": r.alias_list(), "category": r.category, "uom": r.uom,
+    return {"id": r.id, "name": r.name, "aliases": r.alias_list(), "auto_aliases": r.auto_alias_list(),
+            "category": r.category, "uom": r.uom,
             "rate": _money(r.rate), "hsn_sac": r.hsn_sac, "gst_rate": f"{Decimal(r.gst_rate).normalize():f}"}
 
 
@@ -252,7 +255,8 @@ def validate_rows(rows: list[RateRowIn]) -> tuple[list[dict], list[dict]]:
         aliases = [a.strip() for a in r.aliases if a.strip() and "|" not in a]
         if any("|" in a for a in r.aliases):
             err("aliases", "Aliases can't contain '|'")
-        clean.append({"id": r.id, "name": name, "aliases": "|".join(aliases), "category": r.category.strip()[:100],
+        clean.append({"id": r.id, "name": name, "aliases": "|".join(aliases), "auto_aliases": r.auto_aliases,
+                      "category": r.category.strip()[:100],
                       "uom": uom, "rate": rate, "hsn_sac": r.hsn_sac.strip(), "gst_rate": gst})
     return clean, errors
 
@@ -278,17 +282,27 @@ def put_rate_card(body: RateCardIn, cid: int = Depends(auth.current_contractor_i
         keep: set[int] = set()
         for row in clean:
             rid = row.pop("id")
+            kept_auto = row.pop("auto_aliases")
             r = existing.get(rid) if rid is not None else None
             if r is None:
                 r = RateItem(contractor_id=cid)
                 db.add(r)
             else:
                 keep.add(rid)
+            renamed = r.name != row["name"]
             for k, v in row.items():
                 setattr(r, k, v)
+            if r.id is None or renamed:
+                r.auto_aliases = None  # new or renamed: suggest names again
+            elif kept_auto is not None and r.auto_aliases is not None:
+                # Only removal is possible: keep the suggestions the contractor left in place.
+                keep_set = {alias_gen.normalize(a) for a in kept_auto}
+                r.auto_aliases = "|".join(a for a in r.auto_alias_list() if alias_gen.normalize(a) in keep_set)
         for rid, r in existing.items():
             if rid not in keep:
                 db.delete(r)
+        db.flush()
+        alias_gen.request_fill(db, cid)
         db.commit()
         rows = db.scalars(select(RateItem).where(RateItem.contractor_id == cid).order_by(RateItem.category, RateItem.name))
         return {"items": [_row_out(r) for r in rows], "uoms": list(UOMS)}
@@ -306,7 +320,8 @@ async def parse_csv(file: UploadFile, cid: int = Depends(auth.current_contractor
         raise HTTPException(422, "Save the CSV as UTF-8") from None
     except RateCardError as e:
         raise HTTPException(422, str(e)) from None
-    return {"items": [{**_row_out(r), "id": None} for r in items]}
+    # No auto_aliases: merged rows keep their existing suggestions (omitted = unchanged on save)
+    return {"items": [{k: v for k, v in {**_row_out(r), "id": None}.items() if k != "auto_aliases"} for r in items]}
 
 
 @router.get("/rate-card.csv")
