@@ -142,6 +142,7 @@ Dependencies are injected through Protocols. Tests use the fakes in `tests/test_
 - **`Conversation.handle` is at-most-once:** it must never raise into the job queue (a retry would re-run Claude and create duplicate drafts). Transient WhatsApp errors are retried per request in the client instead.
 
 ## Conventions
+- **Commits and PRs are attributed only to the owner:** no `Co-Authored-By: Claude` line or other Claude attribution in commit messages or PR descriptions (`.claude/settings.json` `attribution` is empty).
 - **Claude models are set in `.env`.** Defaults: `claude-opus-5-5` for extraction (effort medium) and `claude-haiku-5-5` for replies (effort low).
   - Send the server-side refusal fallback (`betas=["server-side-fallback-2026-07-01"], fallbacks="default"`) only for non-Haiku models.
   - Don't use `thinking: disabled`, `budget_tokens`, assistant prefill or forced `tool_choice`. They return 400 on these models.
