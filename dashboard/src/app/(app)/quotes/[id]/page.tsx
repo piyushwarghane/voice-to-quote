@@ -202,14 +202,15 @@ function QuoteDetail() {
                             <>Invoice <Link className="font-bold text-brand-ink hover:underline" href={`/quotes/${m.invoice.id}`}>{m.invoice.number ?? "draft"}</Link></>
                           ) : "No invoice yet"}
                           {m.paid_at && ` · paid ${date(m.paid_at)}`}
-                          {m.receipt && (
-                            <>
+                          {m.status !== "paid" && Number(m.received) > 0 && ` · ${inr(m.received)} received`}
+                          {m.receipts.map((r) => (
+                            <span key={r.id}>
                               {" · "}
-                              <a className="font-bold text-brand-ink hover:underline" href={`/api/receipts/${m.receipt.id}/pdf`} target="_blank" rel="noreferrer">
-                                Receipt {m.receipt.number}
+                              <a className="font-bold text-brand-ink hover:underline" href={`/api/receipts/${r.id}/pdf`} target="_blank" rel="noreferrer">
+                                Receipt {r.number}{m.receipts.length > 1 && ` (${inr(r.amount)})`}
                               </a>
-                            </>
-                          )}
+                            </span>
+                          ))}
                         </p>
                       </div>
                       <div className="flex shrink-0 items-center gap-2">

@@ -120,10 +120,30 @@ class Milestone(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class Payment(Base):
+    """Money a customer paid, as recorded by the contractor (payments are UPI-only and marked by them).
+    Toward a payment stage (`milestone_id`) and/or a sent invoice (`invoice_id`); a stage is paid once its
+    payments add up to its amount, so part payments are just several rows."""
+
+    __tablename__ = "payments"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    contractor_id: Mapped[int] = mapped_column(ForeignKey("contractors.id"), index=True)
+    quote_id: Mapped[int] = mapped_column(ForeignKey("quotes.id"), index=True)  # the quote, or a stand-alone invoice
+    milestone_id: Mapped[int | None] = mapped_column(ForeignKey("milestones.id"), nullable=True, index=True)
+    invoice_id: Mapped[int | None] = mapped_column(ForeignKey("quotes.id"), nullable=True, index=True)
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    upi_ref: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    payer: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    source: Mapped[str] = mapped_column(String(12), default="whatsapp")  # whatsapp | dashboard
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class ReceiptVoucher(Base):
-    """GST receipt voucher (Rule 50, gst-rules rule 8) for a payment stage paid before its own invoice was
-    issued, e.g. the advance. One per milestone. Its lines and tax are the milestone's frozen lines, so the
-    stage's later invoice charges exactly what this voucher shows."""
+    """GST receipt voucher (Rule 50, gst-rules rule 8) for money received toward a payment stage before its
+    own invoice was issued, e.g. the advance. One per payment, so a part-paid advance has several. A full
+    payment carries the milestone's frozen lines; a part payment its GST-inclusive share of them."""
 
     __tablename__ = "receipt_vouchers"
     __table_args__ = (UniqueConstraint("contractor_id", "number"),)
@@ -131,7 +151,8 @@ class ReceiptVoucher(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     contractor_id: Mapped[int] = mapped_column(ForeignKey("contractors.id"), index=True)
     quote_id: Mapped[int] = mapped_column(ForeignKey("quotes.id"), index=True)  # the accepted quote
-    milestone_id: Mapped[int] = mapped_column(ForeignKey("milestones.id"), unique=True)
+    milestone_id: Mapped[int] = mapped_column(ForeignKey("milestones.id"), index=True)
+    payment_id: Mapped[int | None] = mapped_column(ForeignKey("payments.id"), nullable=True, unique=True)
     number: Mapped[str] = mapped_column(String(16))  # RV/{FY}/0001, own series
     amount: Mapped[Decimal] = mapped_column(Numeric(14, 2))  # amount received (incl. GST)
     lines: Mapped[list] = mapped_column(JSON, default=list)

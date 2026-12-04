@@ -6,6 +6,7 @@ shaping (conjuncts, matras), which fpdf2 does with `uharfbuzz`.
 """
 
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 
 from fpdf import FPDF
@@ -276,8 +277,10 @@ def render_receipt_pdf(contractor: Contractor, quote: Quote, ms: Milestone, rv: 
                 half = fmt_qty(sl.rate / 2)
                 row(f"CGST @ {half}%", sl.cgst)
                 row(f"SGST @ {half}%", sl.sgst)
-        if totals.round_off:
-            row("Round off", totals.round_off)
+        # Round off to the amount actually received (a part payment's split rarely lands on the rupee)
+        adjust = Decimal(rv.amount) - (totals.grand_total - totals.round_off)
+        if adjust:
+            row("Round off", adjust)
     row("Amount received", rv.amount, bold=True)
     pdf.ln(2)
     pdf.set_font(FONT, "I", 9)

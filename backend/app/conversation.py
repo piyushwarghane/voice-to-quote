@@ -43,7 +43,7 @@ import tempfile
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Awaitable, Callable
 
@@ -62,13 +62,13 @@ from app.models import (Contractor, InboundMessage, Job, Milestone, OutboundMess
 from app.payments.upi import payable_amount, valid_vpa
 from app.pdf.render import pdf_filename, render_quote_pdf
 from app.pipeline.bill import clean_gstin, invoice_field_questions, price_bill, valid_gstin
-from app.pipeline.followups import (MATCH_SCORE, business_hours, contractor_schedule, is_greeting, is_paid, is_rejection,
+from app.pipeline.followups import (MATCH_SCORE, business_hours, contractor_schedule, is_greeting, is_paid, is_rejection, spoken_amount,
                                     is_status, is_trigger, milestone_score, names_customer, pct_text, split_schedule)
 from app.pipeline.gst import compute_totals, financial_year
 from app.pipeline.llm import LLM
 from app.pipeline.phone import looks_like_phone_only, normalize_in_phone
 from app.pipeline.pricing import price_extraction
-from app.pipeline.schemas import BillLine, Extraction, PaperBill
+from app.pipeline.schemas import BillLine, Extraction, PaperBill, PaymentProof
 from app.pipeline.states import state_code, state_name
 from app.pipeline.words import inr
 from app.ratecard import proposal_values, rate_card_proposals
@@ -140,19 +140,24 @@ def _noun(quote: Quote) -> str:
 
 def amount_due(db: Session, quote: Quote, c: Contractor) -> tuple[Decimal, str, bool]:
     """What the customer is asked to pay on the pay page / after accepting: (amount, label, already paid).
-    Invoice: its total. Quote: its first milestone (the advance, or the full amount for a single stage)."""
+    Invoice: what's left of its total. Quote: what's left of its first milestone (the advance, or the full
+    amount for a single stage). Part payments already received are taken off."""
     total = quote.grand_total or Decimal("0")
     if quote.kind == "invoice":
-        return total, "Total amount", quote.status == "paid"
+        left = ledger.invoice_remaining(db, quote)
+        label = "Total amount" if left == total else f"Balance due (invoice total ₹{inr(total)})"
+        return left, label, quote.status == "paid"
     ms = milestones_of(db, quote.id)
     if not ms:  # quotes confirmed before Phase 4
         amount = payable_amount(total, c.advance_percent)
         label = f"Advance ({pct_text(c.advance_percent)}% of ₹{inr(total)})" if amount != total else "Total amount"
         return amount, label, False
     first = ms[0]
-    if len(ms) == 1:
-        return first.amount, "Total amount", first.status == "paid"
-    return first.amount, f"{first.name} ({pct_text(first.percent)}% of ₹{inr(total)})", first.status == "paid"
+    left = ledger.milestone_remaining(db, first)
+    label = "Total amount" if len(ms) == 1 else f"{first.name} ({pct_text(first.percent)}% of ₹{inr(total)})"
+    if 0 < left < first.amount:
+        label += f", ₹{inr(first.amount - left)} received"
+    return left, label, first.status == "paid"
 
 
 def command(text: str | None) -> str | None:
@@ -432,6 +437,9 @@ class Conversation:
             return
         if action == "paid":
             await self._mark_invoice_paid(db, c, qid)
+            return
+        if action == "pp":
+            await self._mark_part_paid(db, c, qid)
             return
         if action == "msp":
             await self._mark_milestone_paid(db, c, qid)
@@ -937,6 +945,12 @@ class Conversation:
         return ledger.payments_due(db, c)
 
     async def _on_paid_text(self, db: Session, c: Contractor, text: str) -> None:
+        """'Patil ka paisa aa gaya' / 'Patil ka 10000 aaya': with an amount, it's matched like a forwarded
+        SMS (part payments included); without one, pick from what's owed."""
+        if (amount := spoken_amount(text)) is not None:
+            proof = PaymentProof(is_payment_received=True, amount=str(amount), payer_name=None, upi_ref=None, note=None)
+            await self._on_payment_proof(db, c, proof, name_hint=text)
+            return
         dues = self._payments_due(db, c)
         if not dues:
             await self.wa.send_text(c.wa_phone, "Koi baaki payment nahi mili. (Pehle quote accept ho ya invoice bheja jaye.)")
@@ -945,7 +959,8 @@ class Conversation:
         if len(dues) == 1:
             d = dues[0]
             await self.wa.send_buttons(
-                c.wa_phone, f"💰 {d.text()}\n\nYeh payment aa gaya? Paid mark karun? (Iske reminder band ho jayenge.)",
+                c.wa_phone, f"💰 {d.text()}\n\nYeh payment aa gaya? Paid mark karun? (Iske reminder band ho jayenge.)\n"
+                            "Thoda hi aaya? Amount ke saath likhiye, jaise 'Patil ka 10000 aaya'.",
                 [(d.button_id, "✅ Haan, paid"), ("no:0", "❌ Nahi")],
             )
             return
@@ -978,9 +993,16 @@ class Conversation:
             return
         await self._on_payment_proof(db, c, proof)
 
-    async def _on_payment_proof(self, db: Session, c: Contractor, proof) -> None:
-        """Match a received payment to what customers owe; the contractor confirms with the usual
-        paid:/msp: buttons (which stop reminders and issue a receipt voucher). Nothing is marked here."""
+    @staticmethod
+    def _part_button(d: Due, amount: Decimal, upi_ref: str | None = None) -> str:
+        """pp:{m|i}:{id}:{amount}[:{upi_ref}]: record `amount` toward this due (all of it or part), keeping
+        the UPI reference so the same SMS can't be recorded twice."""
+        ref = f":{upi_ref}" if upi_ref and upi_ref.isalnum() else ""
+        return f"pp:{'i' if d.kind == 'invoice' else 'm'}:{d.ref_id}:{min(amount, d.amount):.2f}{ref}"
+
+    async def _on_payment_proof(self, db: Session, c: Contractor, proof, name_hint: str | None = None) -> None:
+        """Match a received payment to what customers owe and offer the confirm buttons: the whole due
+        (paid:/msp:) or, when less came in, just that much (pp:). Nothing is recorded here."""
         if not proof.is_payment_received:
             await self.wa.send_text(c.wa_phone, "🤔 Isme payment *aaya* nahi, *bheja* gaya lagta hai (ya yeh payment "
                                                 "ka message nahi hai). Customer se aaye payment ka SMS ya screenshot bhejiye.")
@@ -991,67 +1013,114 @@ class Conversation:
             got += f" — {proof.payer_name}"
         if proof.upi_ref:
             got += f" (UPI ref {proof.upi_ref})"
+        if proof.upi_ref and ledger.payment_with_ref(db, c, proof.upi_ref) is not None:
+            await self.wa.send_text(c.wa_phone, f"{got}.\n✅ Yeh payment pehle hi record ho chuka hai.")
+            return
         dues = self._payments_due(db, c)
         if not dues:
             await self.wa.send_text(c.wa_phone, f"{got}.\nLekin koi baaki payment nahi mila. (Pehle quote accept ho "
                                                 "ya invoice bheja jaye.)")
             return
-        hits = ledger.match_payment(dues, amount, proof.payer_name, proof.note)
-        if len(hits) == 1:
+        ref = proof.upi_ref
+
+        def full(d: Due) -> str:  # the whole due, carrying the amount and UPI ref when we have them
+            return self._part_button(d, d.amount, ref) if amount is not None else d.button_id
+
+        who_hint = proof.payer_name or name_hint
+        hits = ledger.match_payment(dues, amount, who_hint, proof.note)
+        if name_hint and len(hits) > 1:
+            hits = [d for d in hits if names_customer(name_hint, d.who)] or hits
+        if len(hits) == 1 and (amount is None or amount >= hits[0].amount - ledger.AMOUNT_SLACK):
             d = hits[0]
             await self.wa.send_buttons(
                 c.wa_phone, f"{got}\n\n{d.text()}\n\nYahi payment hai? Paid mark karun? (Iske reminder band ho jayenge.)",
-                [(d.button_id, "✅ Haan, paid"), ("no:0", "❌ Nahi")],
+                [(full(d), "✅ Haan, paid"), ("no:0", "❌ Nahi")],
             )
+            return
+        pool = hits or [d for d in dues if who_hint and names_customer(who_hint, d.who)] or dues
+        if amount is not None and len(pool) == 1:
+            d = pool[0]
+            if amount < d.amount:  # part payment
+                await self.wa.send_buttons(
+                    c.wa_phone, f"{got}\n\n{d.text()}\n\nThoda payment aaya? ₹{_rupees(amount)} mark karun? "
+                                f"Baaki ₹{_rupees(d.amount - amount)} rahega.",
+                    [(self._part_button(d, amount, ref), f"✅ ₹{_rupees(amount)} mark karo"[:20]),
+                     (full(d), f"Poora ₹{_rupees(d.amount)}"[:20]), ("no:0", "❌ Nahi")],
+                )
+            else:  # more than is due: settle it; the extra isn't carried to the next stage
+                await self.wa.send_buttons(
+                    c.wa_phone, f"{got}\n\n{d.text()}\n\nIsme sirf ₹{_rupees(d.amount)} baaki tha. Poora paid mark karun? "
+                                f"(Extra ₹{_rupees(amount - d.amount)} agle stage mein nahi judega.)",
+                    [(full(d), "✅ Haan, paid"), ("no:0", "❌ Nahi")],
+                )
             return
         if hits:
             intro = f"{got}\n\nIs amount ke {len(hits)} baaki payment hain. Kiska hai?"
-            choices = hits
+        elif amount is not None:
+            intro = f"{got}\n\nKisi baaki payment se amount match nahi hua. Kiska hai? (Jahan zyada baaki hai, wahan ₹{_rupees(amount)} part payment mark hoga.)"
         else:
-            named = [d for d in dues if proof.payer_name and names_customer(proof.payer_name, d.who)]
-            choices = named or dues
-            intro = f"{got}\n\nKisi baaki payment se amount match nahi hua. Inme se koi hai? (Poora amount paid mark hoga.)"
-        lines = [f"{i}. {d.text()}" for i, d in enumerate(choices[:3], 1)]
-        more = "\n\nYahan nahi hai? 'Patil ka paisa aa gaya' likhiye." if len(choices) > 3 else ""
+            intro = f"{got}\n\nKiska payment hai?"
+        lines = [f"{i}. {d.text()}" for i, d in enumerate(pool[:3], 1)]
+        more = "\n\nYahan nahi hai? 'Patil ka paisa aa gaya' likhiye." if len(pool) > 3 else ""
+
+        def button(d: Due) -> str:
+            return self._part_button(d, amount, ref) if amount is not None else d.button_id
+
         await self.wa.send_buttons(
             c.wa_phone, intro + "\n" + "\n".join(lines) + more,
-            [(d.button_id, f"{i}. {d.who}"[:20]) for i, d in enumerate(choices[:3], 1)],
+            [(button(d), f"{i}. {d.who}"[:20]) for i, d in enumerate(pool[:3], 1)],
         )
 
     async def _mark_invoice_paid(self, db: Session, c: Contractor, ref: str) -> None:
-        try:
-            inv, ms, already = ledger.mark_invoice_paid(db, c, int(ref) if ref.isdigit() else -1)
-        except PaymentError:
-            await self.wa.send_text(c.wa_phone, "Yeh invoice ab active nahi hai.")
-            return
-        if already:
-            await self.wa.send_text(c.wa_phone, f"Invoice {inv.number} pehle hi paid hai.")
-            return
-        await self.wa.send_text(c.wa_phone, f"✅ {ledger.who(inv)} — invoice {inv.number} ₹{_rupees(inv.grand_total)} paid. "
-                                            f"Reminder band.{self._next_stage_hint(db, ms)}")
+        await self._record(db, c, "invoice", ref)
 
     async def _mark_milestone_paid(self, db: Session, c: Contractor, ref: str) -> None:
+        await self._record(db, c, "milestone", ref)
+
+    async def _mark_part_paid(self, db: Session, c: Contractor, ref: str) -> None:
+        kind, rid, amt, upi_ref = (ref.split(":") + ["", "", "", ""])[:4]
         try:
-            ms, quote, already = ledger.mark_milestone_paid(db, c, int(ref) if ref.isdigit() else -1)
-        except PaymentError:
-            await self.wa.send_text(c.wa_phone, "Yeh stage ab active nahi hai.")
+            amount = Decimal(amt)
+        except InvalidOperation:
+            amount = None
+        if kind not in ("i", "m") or amount is None:
+            await self.wa.send_text(c.wa_phone, "Yeh payment ab active nahi hai.")
             return
-        if already:
-            await self.wa.send_text(c.wa_phone, f"{ms.name} pehle hi paid hai.")
+        await self._record(db, c, "invoice" if kind == "i" else "milestone", rid, amount, upi_ref or None)
+
+    async def _record(self, db: Session, c: Contractor, kind: str, ref: str, amount: Decimal | None = None,
+                      upi_ref: str | None = None) -> None:
+        """Record a payment the contractor confirmed (the whole due, or `amount` of it), then tell them what's
+        left and send the receipt voucher, if one was issued."""
+        try:
+            r = ledger.record_payment(db, c, kind, int(ref) if ref.isdigit() else -1, amount, upi_ref=upi_ref)
+        except ledger.DuplicatePayment:
+            await self.wa.send_text(c.wa_phone, "✅ Yeh payment pehle hi record ho chuka hai.")
             return
-        text = f"✅ {ledger.who(quote)} — {ms.name} ₹{_rupees(ms.amount)} paid (quote {quote.number})."
-        rv = receipts.for_milestone(db, ms.id)
-        if rv is None:
-            await self.wa.send_text(c.wa_phone, text + self._next_stage_hint(db, ms))
+        except PaymentError as e:
+            msg = str(e) if str(e).startswith("Only") else ("Yeh invoice ab active nahi hai." if kind == "invoice"
+                                                            else "Yeh stage ab active nahi hai.")
+            await self.wa.send_text(c.wa_phone, msg)
+            return
+        name = r.invoice.number if kind == "invoice" and r.invoice else (r.milestone.name if r.milestone else "")
+        if r.already:
+            await self.wa.send_text(c.wa_phone, f"{'Invoice ' if kind == 'invoice' else ''}{name} pehle hi paid hai.")
+            return
+        who = ledger.who(r.parent)
+        if r.completed:
+            text = f"✅ {who} — {r.label} ₹{_rupees(r.amount)} mila. Paid. Reminder band.{self._next_stage_hint(db, r.milestone)}"
+        else:
+            text = f"✅ {who} — {r.label}: ₹{_rupees(r.amount)} mila. Baaki ₹{_rupees(r.remaining)}."
+        if r.receipt is None:
+            await self.wa.send_text(c.wa_phone, text)
             return
         try:
-            doc = Doc(await receipts.load_pdf(self.storage, db, rv), receipts.pdf_filename(rv))
-            await self.wa.send_document(c.wa_phone, doc, caption=f"{text}\n🧾 Receipt {rv.number} — customer ko forward "
-                                                                 f"kar dijiye.{self._next_stage_hint(db, ms)}")
+            doc = Doc(await receipts.load_pdf(self.storage, db, r.receipt), receipts.pdf_filename(r.receipt))
+            await self.wa.send_document(c.wa_phone, doc, caption=f"{text}\n🧾 Receipt {r.receipt.number} — customer ko "
+                                                                 "forward kar dijiye.")
         except Exception:  # the payment is recorded; the receipt is also on the dashboard and the pay page
-            log.exception("receipt %s not sent", rv.id)
-            await self.wa.send_text(c.wa_phone, f"{text}\n🧾 Receipt {rv.number} bana hai (dashboard par)."
-                                                f"{self._next_stage_hint(db, ms)}")
+            log.exception("receipt %s not sent", r.receipt.id)
+            await self.wa.send_text(c.wa_phone, f"{text}\n🧾 Receipt {r.receipt.number} bana hai (dashboard par).")
 
     def _next_stage_hint(self, db: Session, ms: Milestone | None) -> str:
         if ms is None:
@@ -1217,7 +1286,10 @@ class Conversation:
             if self._templates_sent(db, inv.id, tpl.PAYMENT_REMINDER) >= n:
                 return
             c = db.get(Contractor, inv.contractor_id)
-            comps = tpl.payment_reminder_components(inv.customer_name or "Sir/Madam", _rupees(inv.grand_total),
+            left = ledger.invoice_remaining(db, inv)  # part payments come off
+            if left <= 0:
+                return
+            comps = tpl.payment_reminder_components(inv.customer_name or "Sir/Madam", _rupees(left),
                                                     c.business_name, f"invoice {inv.number}", inv.public_token)
             wamid = await self.wa.send_template(inv.customer_phone, tpl.PAYMENT_REMINDER, settings.wa_template_lang, comps)
             db.add(OutboundMessage(wa_message_id=wamid or f"local-{uuid.uuid4().hex}", quote_id=inv.id,

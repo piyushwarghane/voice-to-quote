@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from app import ledger, receipts
 from app.conversation import Inbound
 from app.db import SessionLocal
-from app.models import Contractor, Milestone, Quote, ReceiptVoucher
+from app.models import Contractor, Milestone, Payment, Quote, ReceiptVoucher
 from app.pdf.render import render_receipt_pdf
 from app.pipeline.gst import financial_year
 from tests.conftest import PHONE
@@ -97,7 +97,8 @@ async def test_numbering_is_per_contractor_and_issue_is_idempotent(contractor):
     assert [a.number[-4:], b.number[-4:]] == ["0001", "0002"]
     with SessionLocal() as db:
         c, ms, q = db.query(Contractor).one(), db.get(Milestone, adv.id), db.get(Quote, qid)
-        assert receipts.issue(db, c, ms, q).id == a.id
+        pay = db.get(Payment, a.payment_id)
+        assert receipts.issue(db, c, ms, q, pay).id == a.id  # one voucher per payment
 
 
 async def test_inter_state_site_uses_igst(contractor):
@@ -132,8 +133,8 @@ async def test_dashboard_mark_received_issues_voucher_and_serves_it(contractor):
         r = client.post(f"/api/payments/milestone/{adv.id}/paid").json()
         assert r["receipt"].startswith("RV/") and len(wa.sent) == n  # dashboard sends nothing
         [m, _] = client.get(f"/api/quotes/{qid}").json()["milestones"]
-        assert m["receipt"]["number"] == r["receipt"]
-        pdf = client.get(f"/api/receipts/{m['receipt']['id']}/pdf")
+        assert [x["number"] for x in m["receipts"]] == [r["receipt"]] and m["received"] == m["amount"]
+        pdf = client.get(f"/api/receipts/{m['receipts'][0]['id']}/pdf")
         assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
 
         with SessionLocal() as db:  # someone else's voucher

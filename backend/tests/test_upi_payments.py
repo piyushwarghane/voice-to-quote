@@ -8,7 +8,7 @@ import pytest
 from app.conversation import Inbound
 from app.db import SessionLocal
 from app.ledger import Due, match_payment
-from app.models import PendingMedia, Quote, ReceiptVoucher
+from app.models import Payment, PendingMedia, Quote, ReceiptVoucher
 from app.payments.upi_sms import amount_of, parse_upi_sms
 from app.pipeline.schemas import PaymentProof
 from tests.conftest import PHONE
@@ -71,16 +71,21 @@ async def test_forwarded_sms_suggests_the_advance_then_tap_marks_paid_with_recei
     await convo.handle(Inbound("u1", PHONE, "text", text=HDFC.format(amt=ADV)))
     kind, (body, buttons) = wa.sent[-1]
     assert kind == "buttons" and "₹12,347 aaya" in body and "433912345678" in body and "Advance 40%" in body
-    assert buttons == [(f"msp:{adv.id}", "✅ Haan, paid"), ("no:0", "❌ Nahi")]
+    assert buttons == [(f"pp:m:{adv.id}:12347.00:433912345678", "✅ Haan, paid"), ("no:0", "❌ Nahi")]
     assert _ms(qid)[0].status == "pending"  # nothing marked without the tap
 
-    await convo.handle(Inbound("u2", PHONE, "button", button_id=f"msp:{adv.id}"))
+    await convo.handle(Inbound("u2", PHONE, "button", button_id=buttons[0][0]))
     assert _ms(qid)[0].status == "paid" and wa.sent[-1][0] == "document"  # receipt voucher
     with SessionLocal() as db:
         assert db.query(ReceiptVoucher).count() == 1
+        assert db.query(Payment).one().upi_ref == "433912345678"
 
     await convo.handle(Inbound("u3", PHONE, "text", text=HDFC.format(amt=ADV)))  # forwarded twice
-    assert "Balance" in wa.sent[-1][1][0] and "match nahi hua" in wa.sent[-1][1][0]
+    assert "pehle hi record" in wa.sent[-1][1]
+    await convo.handle(Inbound("u4", PHONE, "button", button_id=buttons[0][0]))  # old button tapped again
+    assert "pehle hi" in wa.sent[-1][1]
+    with SessionLocal() as db:
+        assert db.query(Payment).count() == 1
 
 
 async def test_sms_for_a_sent_invoice(contractor):
@@ -88,7 +93,7 @@ async def test_sms_for_a_sent_invoice(contractor):
     inv = await _send_milestone_invoice(wa, convo, "advance ka bill bhejo", 1)
     await convo.handle(Inbound("u1", PHONE, "text", text=SBI.format(amt="12347")))
     _, (body, buttons) = wa.sent[-1]
-    assert buttons[0] == (f"paid:{inv.id}", "✅ Haan, paid") and inv.number in body
+    assert buttons[0] == (f"pp:i:{inv.id}:12347.00:433912345678", "✅ Haan, paid") and inv.number in body
 
 
 async def test_sms_with_a_draft_open_is_still_a_payment(contractor):
@@ -97,7 +102,7 @@ async def test_sms_with_a_draft_open_is_still_a_payment(contractor):
     wa2, convo2 = make(llm)
     await convo2.handle(Inbound("d1", PHONE, "text", text="teen khidki"))  # a draft is now open
     await convo2.handle(Inbound("u1", PHONE, "text", text=HDFC.format(amt=ADV)))
-    assert wa2.sent[-1][1][1][0][0] == f"msp:{_ms(qid)[0].id}"
+    assert wa2.sent[-1][1][1][0][0].startswith(f"pp:m:{_ms(qid)[0].id}:")
     assert len(llm.extract_calls) == 1  # not sent to Claude as a reply to the draft
     with SessionLocal() as db:
         assert db.query(Quote).filter_by(status="awaiting_confirm").count() == 1
@@ -111,11 +116,13 @@ async def test_debit_sms_and_nothing_due(contractor):
     assert "koi baaki payment nahi" in wa.sent[-1][1]
 
 
-async def test_amount_mismatch_lists_dues(contractor):
+async def test_less_than_due_offers_a_part_payment(contractor):
     wa, convo, qid = await _accepted(advance="40")
+    adv = _ms(qid)[0]
     await convo.handle(Inbound("u1", PHONE, "text", text=HDFC.format(amt="10,000")))
     kind, (body, buttons) = wa.sent[-1]
-    assert "match nahi hua" in body and "Poora amount" in body and buttons[0][0] == f"msp:{_ms(qid)[0].id}"
+    assert "Thoda payment aaya" in body and "Baaki ₹2,347" in body
+    assert [b[0] for b in buttons] == [f"pp:m:{adv.id}:10000.00:433912345678", f"pp:m:{adv.id}:12347.00:433912345678", "no:0"]
 
 
 def _proof(**kw):
@@ -134,7 +141,7 @@ async def test_screenshot_with_caption_is_read_as_payment(contractor):
     await convo.handle(Inbound("i1", PHONE, "image", media_id="img1", mime="image/jpeg", text="Patil ka paisa aa gaya"))
     [images] = convo.llm.payment_calls
     assert images == [(b"\xff\xd8fakejpeg", "image/jpeg")]
-    assert wa.sent[-1][1][1][0] == (f"msp:{_ms(qid)[0].id}", "✅ Haan, paid")
+    assert wa.sent[-1][1][1][0] == (f"pp:m:{_ms(qid)[0].id}:12347.00:433912345678", "✅ Haan, paid")
     assert _pending() == 0  # the screenshot never ends up in a quote
 
 

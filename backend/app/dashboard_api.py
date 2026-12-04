@@ -21,7 +21,7 @@ from app import auth, ledger, lifecycle, receipts
 from app.config import settings
 from app.db import SessionLocal
 from app.metrics import contractor_metrics
-from app.models import Contractor, Milestone, OutboundMessage, Quote, RateItem, ReceiptVoucher
+from app.models import Contractor, Milestone, OutboundMessage, Payment, Quote, RateItem, ReceiptVoucher
 from app.payments.upi import valid_vpa
 from app.pdf.render import pdf_filename
 from app.pipeline.bill import clean_gstin, valid_gstin
@@ -372,11 +372,13 @@ def _owned_quote(db: Session, cid: int, qid: int) -> Quote:
 
 def _milestone_out(db: Session, m: Milestone) -> dict:
     inv = db.get(Quote, m.invoice_id) if m.invoice_id else None
-    rv = receipts.for_milestone(db, m.id)
+    rvs = receipts.for_milestone(db, m.id)
     return {"id": m.id, "seq": m.seq, "name": m.name, "percent": f"{Decimal(m.percent).normalize():f}",
             "amount": _money(m.amount), "status": m.status, "paid_at": _iso(m.paid_at),
             "invoice": {"id": inv.id, "number": inv.number, "status": inv.status} if inv else None,
-            "receipt": {"id": rv.id, "number": rv.number, "received_at": _iso(rv.received_at)} if rv else None}
+            "received": _money(ledger.milestone_target(db, m)[0] - ledger.milestone_remaining(db, m)),
+            "receipts": [{"id": rv.id, "number": rv.number, "amount": _money(rv.amount),
+                          "received_at": _iso(rv.received_at)} for rv in rvs]}
 
 
 @router.get("/quotes/{qid}")
@@ -513,20 +515,37 @@ def payments(cid: int = Depends(auth.current_contractor_id)):
         c = _db_contractor(db, cid)
         dues = ledger.payments_due(db, c)
         upcoming = ledger.upcoming_stages(db, c, dues)
+        recent = []
+        recorded_ms, recorded_inv = set(), set()
+        for p in db.scalars(select(Payment).where(Payment.contractor_id == cid)):  # every payment, part ones too
+            q = db.get(Quote, p.quote_id)
+            ms = db.get(Milestone, p.milestone_id) if p.milestone_id else None
+            inv = db.get(Quote, p.invoice_id) if p.invoice_id else None
+            recorded_ms.add(p.milestone_id)
+            recorded_inv.add(p.invoice_id)
+            label = f"{ms.name} (quote {q.number})" if ms else f"invoice {inv.number if inv else q.number}"
+            recent.append({"kind": "milestone" if ms else "invoice", "who": ledger.who(q), "label": label,
+                           "amount": _money(p.amount), "paid_at": _iso(p.received_at), "quote_id": q.id,
+                           "upi_ref": p.upi_ref})
+        # Marked paid before payments were recorded (no rows)
         paid_ms = db.execute(select(Milestone, Quote).join(Quote, Milestone.quote_id == Quote.id)
                              .where(Quote.contractor_id == cid, Milestone.status == "paid")).all()
         ms_invoice_ids = {m.invoice_id for m, _ in paid_ms if m.invoice_id}
-        recent = [{"kind": "milestone", "who": ledger.who(q), "label": f"{m.name} (quote {q.number})",
-                   "amount": _money(m.amount), "paid_at": _iso(m.paid_at), "quote_id": q.id} for m, q in paid_ms]
+        for m, q in paid_ms:
+            if m.id not in recorded_ms:
+                recent.append({"kind": "milestone", "who": ledger.who(q), "label": f"{m.name} (quote {q.number})",
+                               "amount": _money(m.amount), "paid_at": _iso(m.paid_at), "quote_id": q.id, "upi_ref": None})
         for inv in db.scalars(select(Quote).where(Quote.contractor_id == cid, Quote.kind == "invoice",
                                                   Quote.status == "paid")):
-            if inv.id not in ms_invoice_ids:
+            if inv.id not in ms_invoice_ids and inv.id not in recorded_inv:
                 recent.append({"kind": "invoice", "who": ledger.who(inv), "label": f"invoice {inv.number}",
-                               "amount": _money(inv.grand_total), "paid_at": _iso(inv.paid_at), "quote_id": inv.id})
+                               "amount": _money(inv.grand_total), "paid_at": _iso(inv.paid_at), "quote_id": inv.id,
+                               "upi_ref": None})
         recent.sort(key=lambda r: r["paid_at"] or "", reverse=True)
         return {
             "total_due": _money(sum((d.amount for d in dues), Decimal("0"))),
             "dues": [{"kind": d.kind, "ref_id": d.ref_id, "who": d.who, "label": d.label, "amount": _money(d.amount),
+                      "total": _money(d.total if d.total is not None else d.amount), "received": _money(d.paid),
                       "quote_id": d.quote_id, "since": _iso(d.since)} for d in dues],
             "upcoming": [{"milestone_id": m.id, "quote_id": q.id, "quote_number": q.number, "who": ledger.who(q),
                           "name": m.name, "percent": f"{Decimal(m.percent).normalize():f}", "amount": _money(m.amount)}
@@ -535,23 +554,33 @@ def payments(cid: int = Depends(auth.current_contractor_id)):
         }
 
 
+class PaymentIn(BaseModel):
+    amount: str | None = None  # rupees received; empty = everything still due
+
+
 @router.post("/payments/{kind}/{ref_id}/paid")
-def mark_paid(kind: str, ref_id: int, cid: int = Depends(auth.current_contractor_id)):
-    """Same as tapping ✅ after "paisa aa gaya" on WhatsApp: reminders stop. Nothing is sent to the customer."""
+def mark_paid(kind: str, ref_id: int, body: PaymentIn | None = None,
+              cid: int = Depends(auth.current_contractor_id)):
+    """Same as tapping ✅ after "paisa aa gaya" on WhatsApp: records the payment (all that's due, or `amount`
+    of it); once fully paid, reminders stop. Nothing is sent to the customer."""
+    if kind not in ("invoice", "milestone"):
+        raise HTTPException(404, "not found")
+    amount = None
+    if body and (body.amount or "").strip():
+        try:
+            amount = Decimal(body.amount.replace(",", "").replace("₹", "").strip())
+        except InvalidOperation:
+            raise HTTPException(400, "Enter the amount in rupees, e.g. 10000.") from None
     with SessionLocal() as db:
         c = _db_contractor(db, cid)
         try:
-            if kind == "invoice":
-                _, _, already = ledger.mark_invoice_paid(db, c, ref_id)
-            elif kind == "milestone":
-                ms, _, already = ledger.mark_milestone_paid(db, c, ref_id)
-                rv = receipts.for_milestone(db, ms.id)
-                return {"ok": True, "already_paid": already, "receipt": rv.number if rv else None}
-            else:
-                raise HTTPException(404, "not found")
-        except ledger.PaymentError:
+            r = ledger.record_payment(db, c, kind, ref_id, amount, source="dashboard")
+        except ledger.PaymentError as e:
+            if amount is not None and str(e)[:4] in ("Only", "The "):
+                raise HTTPException(400, str(e)) from None
             raise HTTPException(409, "This payment is no longer open.") from None
-        return {"ok": True, "already_paid": already}
+        return {"ok": True, "already_paid": r.already, "receipt": r.receipt.number if r.receipt else None,
+                "received": _money(r.amount), "remaining": _money(r.remaining), "completed": r.completed}
 
 
 # ---------------- home ----------------

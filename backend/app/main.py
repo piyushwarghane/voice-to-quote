@@ -278,14 +278,14 @@ def pay_page(token: str):
         elif paid:
             label = "Paid"
             pay = '<p class="paid">✅ Payment received. Thank you!</p>'
-            if (rv := _receipt_for(db, q)) is not None:
-                pay += (f'<a class="btn" href="/r/{html.escape(rv.public_token)}.pdf">Download receipt '
-                        f'{html.escape(rv.number)}</a>')
+            pay += _receipt_links(db, q)
         elif valid_vpa(c.upi_vpa):
+            pay_note = _receipt_links(db, q)  # part payments already received
             uri = upi_uri(c.upi_vpa, c.business_name, amount, f"{'Invoice' if invoice else 'Quote'} {q.number}")
             pay = (f'<a class="btn green" href="{html.escape(uri)}">Pay with any UPI app</a>'
                    f'<div class="qr">{qr_svg(uri)}</div>'
-                   f'<p class="muted">Or scan with any UPI app. UPI ID: <code>{html.escape(c.upi_vpa)}</code></p>')
+                   f'<p class="muted">Or scan with any UPI app. UPI ID: <code>{html.escape(c.upi_vpa)}</code></p>'
+                   + pay_note)
         else:
             pay = f'<p class="muted">Please contact {html.escape(c.business_name)} at +{c.wa_phone} for payment details.</p>'
         if q.kind == "quote" and q.status in lifecycle.OPEN:
@@ -297,13 +297,15 @@ def pay_page(token: str):
         return document(title=f"Pay {c.business_name}", body=body, extra_css=PAY_CSS)
 
 
-def _receipt_for(db, q: Quote) -> ReceiptVoucher | None:
-    """The receipt voucher for what the pay page asked: the quote's first stage, or the invoice's stage."""
+def _receipt_links(db, q: Quote) -> str:
+    """Download links for the receipt vouchers of what the pay page asks: the quote's first stage, or the
+    invoice's stage (one per payment, so a part-paid advance has several)."""
     if q.kind == "invoice":
         ms = db.scalar(select(Milestone).where(Milestone.invoice_id == q.id))
     else:
         ms = db.scalar(select(Milestone).where(Milestone.quote_id == q.id).order_by(Milestone.seq).limit(1))
-    return receipts.for_milestone(db, ms.id) if ms else None
+    return "".join(f'<a class="btn" href="/r/{html.escape(rv.public_token)}.pdf">Download receipt {html.escape(rv.number)}</a>'
+                   for rv in (receipts.for_milestone(db, ms.id) if ms else []))
 
 
 @app.get("/r/{token}.pdf")

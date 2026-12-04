@@ -107,7 +107,8 @@ export type MilestoneOut = {
   status: "pending" | "invoiced" | "paid";
   paid_at: string | null;
   invoice: { id: number; number: string | null; status: string } | null;
-  receipt: { id: number; number: string; received_at: string } | null;
+  received: string;
+  receipts: { id: number; number: string; amount: string; received_at: string }[];
 };
 
 export type QuoteDetail = QuoteRow & {
@@ -157,9 +158,9 @@ export type Customer = {
 
 export type Payments = {
   total_due: string;
-  dues: { kind: "invoice" | "milestone"; ref_id: number; who: string; label: string; amount: string; quote_id: number; since: string | null }[];
+  dues: { kind: "invoice" | "milestone"; ref_id: number; who: string; label: string; amount: string; total: string; received: string; quote_id: number; since: string | null }[];
   upcoming: { milestone_id: number; quote_id: number; quote_number: string; who: string; name: string; percent: string; amount: string }[];
-  recent_paid: { kind: string; who: string; label: string; amount: string; paid_at: string | null; quote_id: number }[];
+  recent_paid: { kind: string; who: string; label: string; amount: string; paid_at: string | null; quote_id: number; upi_ref: string | null }[];
 };
 
 export type RateRow = {

@@ -7,6 +7,8 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Empty, ErrorNote, LoadingRows, PageHeader } from "@/components/bits";
 import { date, fetcher, inr, send, type Payments } from "@/lib/api";
 
@@ -16,15 +18,25 @@ export default function PaymentsPage() {
   const { data, error, mutate } = useSWR<Payments>("/api/payments", fetcher);
   const { mutate: mutateAll } = useSWRConfig();
   const [confirming, setConfirming] = useState<Due | null>(null);
+  const [amount, setAmount] = useState("");
   const [busy, setBusy] = useState(false);
+
+  function open(d: Due) {
+    setAmount(String(Number(d.amount)));
+    setConfirming(d);
+  }
 
   async function markPaid(d: Due) {
     setBusy(true);
     try {
-      const r = await send<{ receipt?: string | null }>("POST", `/api/payments/${d.kind}/${d.ref_id}/paid`);
-      toast.success(`${d.who}: ${inr(d.amount)} marked as received`, {
-        description: r.receipt ? `Receipt voucher ${r.receipt} issued. Find it on the quote.` : undefined,
-      });
+      const r = await send<{ receipt?: string | null; received: string; remaining: string; completed: boolean }>(
+        "POST", `/api/payments/${d.kind}/${d.ref_id}/paid`, { amount },
+      );
+      const notes = [
+        r.completed ? "Fully paid. Reminders stopped." : `${inr(r.remaining)} still due.`,
+        r.receipt ? `Receipt voucher ${r.receipt} issued (on the quote).` : "",
+      ];
+      toast.success(`${d.who}: ${inr(r.received)} received`, { description: notes.filter(Boolean).join(" ") });
       setConfirming(null);
       await mutate();
       mutateAll("/api/stats");
@@ -60,14 +72,19 @@ export default function PaymentsPage() {
                         {d.since && ` · since ${date(d.since)}`}
                       </p>
                     </div>
-                    <p className="text-base font-extrabold tabular-nums">{inr(d.amount)}</p>
-                    <Button size="sm" onClick={() => setConfirming(d)}>Received</Button>
+                    <div className="text-right">
+                      <p className="text-base font-extrabold tabular-nums">{inr(d.amount)}</p>
+                      {Number(d.received) > 0 && (
+                        <p className="text-xs text-muted-foreground tabular-nums">{inr(d.received)} of {inr(d.total)} received</p>
+                      )}
+                    </div>
+                    <Button size="sm" onClick={() => open(d)}>Received</Button>
                   </li>
                 ))}
               </ul>
             )}
             <p className="mt-3 text-xs text-muted-foreground">
-              Marking a payment as received stops its WhatsApp reminders. The customer is not messaged.
+              Record what came in, in full or in part. Once it is fully paid, its WhatsApp reminders stop. The customer is not messaged.
             </p>
 
             {data.upcoming.length > 0 && (
@@ -103,7 +120,7 @@ export default function PaymentsPage() {
                       <li key={i} className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
                           <p className="truncate font-bold">{r.who}</p>
-                          <p className="truncate text-xs text-muted-foreground">{r.label} · {date(r.paid_at)}</p>
+                          <p className="truncate text-xs text-muted-foreground">{r.label} · {date(r.paid_at)}{r.upi_ref && ` · UPI ${r.upi_ref}`}</p>
                         </div>
                         <p className="shrink-0 font-bold tabular-nums text-[var(--good)]">{inr(r.amount)}</p>
                       </li>
@@ -121,12 +138,21 @@ export default function PaymentsPage() {
           <DialogHeader>
             <DialogTitle>Payment received?</DialogTitle>
             <DialogDescription>
-              {confirming && <>{confirming.who}, {confirming.label}: <span className="font-semibold text-foreground">{inr(confirming.amount)}</span>. Reminders for it will stop.</>}
+              {confirming && <>{confirming.who}, {confirming.label}: <span className="font-semibold text-foreground">{inr(confirming.amount)}</span> due. Got less? Enter what came in.</>}
             </DialogDescription>
           </DialogHeader>
+          <div className="grid gap-2">
+            <Label htmlFor="amount">Amount received (₹)</Label>
+            <Input id="amount" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
+            {confirming && amount && Number(amount.replace(/,/g, "")) < Number(confirming.amount) - 1 && (
+              <p className="text-xs text-muted-foreground">
+                Part payment: {inr(String(Number(confirming.amount) - Number(amount.replace(/,/g, ""))))} will still be due.
+              </p>
+            )}
+          </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setConfirming(null)}>Not yet</Button>
-            <Button disabled={busy} onClick={() => confirming && markPaid(confirming)}>{busy ? "Saving…" : "Yes, received"}</Button>
+            <Button disabled={busy || !amount.trim()} onClick={() => confirming && markPaid(confirming)}>{busy ? "Saving…" : "Save payment"}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

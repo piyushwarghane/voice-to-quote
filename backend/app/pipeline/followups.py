@@ -154,8 +154,16 @@ def is_trigger(text: str) -> bool:
     return len(text.split()) <= MAX_TRIGGER_WORDS and bool(DONE_RE.search(text) or BILL_FOR_RE.search(text))
 
 
+# "Patil ka 10000 aaya", "10k mila", "5,000 rupay aa gaye": an amount right before a "received" word
+AMOUNT_PAID_RE = re.compile(
+    r"\d[\d,]*(?:\.\d+)?\s*(?:k|hazaa?r|hajaa?r|thousand|lakh|lac|rs\.?|rupa?y[ea]?|rupees)?\s*"
+    r"\b(aa\s*gay[aie]|aagay[aie]|mil\s*gay[aie]|milgay[aie]|aay[aie]|received|jama|aal[ae]|milal[ae]|mila)\b", re.I)
+
+
 def is_paid(text: str) -> bool:
-    return len(text.split()) <= MAX_TRIGGER_WORDS and bool(PAID_RE.search(text))
+    if len(text.split()) > MAX_TRIGGER_WORDS:
+        return False
+    return bool(PAID_RE.search(text)) or (bool(AMOUNT_PAID_RE.search(text)) and spoken_amount(text) is not None)
 
 
 def is_status(text: str) -> bool:
@@ -170,6 +178,28 @@ REJECT_RE = re.compile(
     r"\b(order|kaam|kam|deal|quote|quotation|job)\s+(nahi|nahin|nai|nhi)\s+(mila|diya|hua|hoga|chahiye)\b|"
     r"\b(order|deal|quote|quotation|job)\s+(cancel|radd)\b|\bnako\s+(mhan|bol)|\b(nahi|nahin|nai|nhi)\s+bol[ae]\b",
     re.I)
+
+
+# An amount in a typed payment message: "Patil ka 10000 aaya", "10,000 mila", "10k", "10 hazaar", "1.5 lakh".
+AMOUNT_WORD_RE = re.compile(
+    r"(?<![\w/.-])(?:rs\.?|inr|₹)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k|hazaa?r|hajaa?r|thousand|lakh|lac|lakhs)?(?![\w/-])", re.I)
+SCALE = {"k": 1000, "hazar": 1000, "hazaar": 1000, "hajar": 1000, "hajaar": 1000, "thousand": 1000,
+         "lakh": 100000, "lac": 100000, "lakhs": 100000}
+MIN_PAYMENT = Decimal("100")  # smaller numbers are counts ("2 log"), not rupees
+
+
+def spoken_amount(text: str) -> Decimal | None:
+    """The first rupee amount in a typed message (>= ₹100 after any k / hazaar / lakh), else None."""
+    for m in AMOUNT_WORD_RE.finditer(text or ""):
+        try:
+            value = Decimal(m.group(1).replace(",", ""))
+        except InvalidOperation:
+            continue
+        if m.group(2):
+            value *= SCALE[m.group(2).lower()]
+        if value >= MIN_PAYMENT:
+            return value.quantize(Decimal("0.01"))
+    return None
 
 
 def is_rejection(text: str) -> bool:
