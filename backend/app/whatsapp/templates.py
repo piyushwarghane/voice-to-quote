@@ -23,7 +23,9 @@ PAYMENT_REMINDER = "payment_reminder"  # to the customer: +3 / +7 days on an unp
 INVOICE_SENT = "invoice_sent"  # to the customer: invoice PDF + pay link (paper bill or payment milestone)
 LOGIN_OTP = "login_otp"  # to the contractor: dashboard login code, when their 24 h window is closed
 PAYMENT_PROOF = "payment_proof"  # to the contractor: a customer sent payment proof; "See proof" opens the chat
-PAYMENT_RECEIVED = "payment_received"  # to the customer: the contractor confirmed their payment; what's left
+# To the customer: the contractor confirmed their payment; what's left. Plain receipt wording: the first version
+# ("payment_received", greeting + "Tap below for details") was approved as MARKETING on 2026-12-05.
+PAYMENT_CONFIRMED = "payment_confirmed"
 
 ACCEPT, ASK = "accept", "ask"  # quick-reply payload prefixes: "accept:{public_token}"
 SEE_PROOF = "pv"  # payment_proof quick-reply payload: "pv:{customer_proof_id}"
@@ -122,14 +124,13 @@ def definitions(sample_pdf_handle: str) -> list[dict]:
             ],
         },
         {
-            "name": PAYMENT_RECEIVED, "language": lang, "category": "UTILITY",
+            "name": PAYMENT_CONFIRMED, "language": lang, "category": "UTILITY",
             "components": [
                 {"type": "BODY",
-                 "text": "Hello {{1}}, {{2}} has confirmed your payment of ₹{{3}} for {{4}}. "
-                         "Amount still due: ₹{{5}}. Tap below for the receipt and payment details.",
-                 "example": {"body_text": [["Mr. Patil", "Sharma Interiors", "10,000", "quotation Q/26-27/0001",
-                                            "40,000"]]}},
-                {"type": "BUTTONS", "buttons": [{"type": "URL", "text": "View details", "url": pay + "{{1}}",
+                 "text": "Payment received: ₹{{1}} for {{2}}, confirmed by {{3}}. Balance due: ₹{{4}}. "
+                         "The receipt is available at the link below.",
+                 "example": {"body_text": [["10,000", "quotation Q/26-27/0001", "Sharma Interiors", "40,000"]]}},
+                {"type": "BUTTONS", "buttons": [{"type": "URL", "text": "View receipt", "url": pay + "{{1}}",
                                                  "example": [pay + "k3J9xQ2mN8pL"]}]},
             ],
         },
@@ -221,10 +222,9 @@ def payment_proof_components(customer: str, amount: str, what: str, proof_id: in
     ]
 
 
-def payment_received_components(customer: str, business: str, amount: str, what: str, still_due: str,
-                                token: str) -> list[dict]:
+def payment_confirmed_components(amount: str, what: str, business: str, still_due: str, token: str) -> list[dict]:
     return [
-        {"type": "body", "parameters": [param(customer), param(business), param(amount), param(what), param(still_due)]},
+        {"type": "body", "parameters": [param(amount), param(what), param(business), param(still_due)]},
         {"type": "button", "sub_type": "url", "index": "0", "parameters": [{"type": "text", "text": token}]},
     ]
 

@@ -104,9 +104,9 @@ async def test_bank_sms_outside_both_windows_uses_the_two_templates(contractor):
     assert _ms(qid)[0].status == "paid" and adv.id == _payments()[0].milestone_id
 
     kind, (name, comps) = wa.to(CUST)[-1]  # the customer last wrote > 24 h ago as far as the DB knows
-    assert kind == "template" and name == "payment_received"
+    assert kind == "template" and name == "payment_confirmed"
     values = [p["text"] for p in comps[0]["parameters"]]
-    assert values[0] == "Mr. Patil" and values[2] == "12,347" and values[4] == "0"
+    assert values[0] == "12,347" and values[2] == "Test Interiors" and values[3] == "0"
     assert comps[1]["parameters"][0]["text"] == _q(qid).public_token
 
 

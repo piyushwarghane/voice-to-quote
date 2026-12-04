@@ -762,7 +762,7 @@ class Conversation:
 
     async def _tell_customer_paid(self, db: Session, c: Contractor, proof: CustomerProof, r: ledger.Recorded) -> bool:
         """After the contractor's tap: confirm to the customer what was received and what is still due, with the
-        receipt voucher if one was issued. Free text inside the customer's 24 h window, else payment_received."""
+        receipt voucher if one was issued. Free text inside the customer's 24 h window, else payment_confirmed."""
         phone, token = proof.from_phone, r.parent.public_token
         still = (f"Baaki: ₹{_rupees(r.remaining)}. Baaki payment yahan kar sakte hain: "
                  f"{settings.public_base_url.rstrip('/')}/pay/{token}" if r.remaining > 0
@@ -777,10 +777,9 @@ class Conversation:
                 else:
                     await self.wa.send_text(phone, text)
             else:
-                await self.wa.send_template(phone, tpl.PAYMENT_RECEIVED, settings.wa_template_lang,
-                                            tpl.payment_received_components(ledger.who(r.parent), c.business_name,
-                                                                            _rupees(r.amount), r.label,
-                                                                            _rupees(r.remaining), token))
+                await self.wa.send_template(phone, tpl.PAYMENT_CONFIRMED, settings.wa_template_lang,
+                                            tpl.payment_confirmed_components(_rupees(r.amount), r.label, c.business_name,
+                                                                             _rupees(r.remaining), token))
             return True
         except Exception:
             log.exception("payment confirmation not sent to customer %s", phone)
