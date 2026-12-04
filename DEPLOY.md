@@ -36,11 +36,13 @@ Files: `docker-compose.prod.yml`, `deploy/Caddyfile`, `deploy/backup.sh`, `.env.
 - [x] 7 UTILITY templates `APPROVED`.
 - [ ] `login_otp`: Meta refuses to create it (code 10 / 2388185) until the business is verified. Then:
       `backend/.venv/Scripts/python -m scripts.create_templates --only login_otp` (from `backend/`).
-- [ ] Confirm a real outbound message is delivered (none tried since the payment method was added).
+- [x] Domain `mannchaha.com` verified in Business Settings → Domains (meta tag on `/`, 2026-12-04).
+- [ ] Outbound still fails: a "Hi" on 2026-12-04 got `131037` (display name approval). WhatsApp Manager shows "Account restricted. Before you can begin messaging, you will need to verify your business", and "Add phone number" is disabled. Business verification is the one remaining blocker.
 
 **Deploy log** (newest first):
 | Date | Commit | What | How |
 |---|---|---|---|
+| 2026-12-04 | `fbf7174` | Meta domain-verification meta tag on the home page; `create_templates --only` | rebuilt `app`; mannchaha.com then **Verified** in Business Settings → Domains |
 | 2026-12-04 | `c569ec5` | Part payments: payment rows, remaining amounts, one receipt per payment (migration `0007` ran on startup) | rebuilt `app`, `dashboard` |
 | 2026-12-04 | `df12a20` | UPI-only payments: forwarded bank SMS / UPI screenshot matched to dues, tap to mark paid | rebuilt `app` |
 | 2026-12-04 | `26aead9` | GST receipt vouchers for advances (migration `0006` ran on startup) | rebuilt `app`, `dashboard` |
