@@ -6,7 +6,7 @@ A WhatsApp-only quoting product for small Indian contractors (interiors, modular
 **Full plan** (competitors, roadmap, unit economics): `C:\Users\acer\.claude\plans\pasted-content-id-3917-a-small-humming-valley.md`.
 
 ## Status
-- Phase 1 (core quote loop), Phase 2 (customer sending), hardening, Phase 3, Phase 4, the Phase 5 dashboard and the quote rejected/expired states are done. 259 backend tests pass.
+- Phase 1 (core quote loop), Phase 2 (customer sending), hardening, Phase 3, Phase 4, the Phase 5 dashboard, the quote rejected/expired states and receipt vouchers are done. 266 backend tests pass.
   - Phase 2 covers: send button → `quote_sent` template → Accept/Question → `/pay/{token}` UPI page, delivery statuses, the 24-hour-window fallback, IGST by site state, and the Noto/Devanagari PDF.
   - Hardening covers: DB job queue (`app/jobs.py`), Alembic migrations, S3/R2 storage, Sentry, per-call LLM usage logs, WhatsApp HTTP retries.
   - Phase 3 covers: photo or PDF of a paper bill → `read_bill` (vision) → `pipeline/bill.py` checks (qty×rate vs amount, line sum vs written total, unclear digits, GST % from paper/rate card/question, inclusive vs exclusive always asked) → invoice draft (`Quote.kind="invoice"`, `INV/{FY}/0001`) → same confirm/send loop with the `invoice_sent` template. Photos of old quotes → `RateCardDraft` → contractor taps save (GST-inclusive rates are split).
@@ -18,6 +18,12 @@ A WhatsApp-only quoting product for small Indian contractors (interiors, modular
     - `rejected`: the contractor says "Patil ne mana kar diya" (`followups.is_rejection`, checked before `is_trigger`, only when a sent quote exists) → pick → `rej:{id}`; or uses the dashboard's "Mark rejected". Or the customer taps "Not interested?" on `/pay/{token}` (`POST /pay/{token}/decline`, optional reason) and the contractor is told (CUSTOMER_MESSAGE template outside the window). The customer is never messaged when the contractor rejects.
     - A late Accept on an expired or rejected quote tells the customer and offers the contractor `renew:{id}`. Renew (WhatsApp or the dashboard `POST /api/quotes/{id}/renew`) reopens it as sent/viewed for 15 more days, so the old Accept button and pay link work again.
     - Reminders stop because nudges re-check the status. The ledger ignores these quotes, and metrics count them as sent (accept-rate denominator).
+  - Receipt vouchers (2026-12-04, `app/receipts.py`, migration `0006`, gst-rules rule 8 / CGST Rule 50, **[CA]**):
+    - Issued by `ledger.mark_milestone_paid` when a stage is paid before its invoice was sent (WhatsApp "advance aa gaya" → `msp:` tap, or the dashboard's mark received). Payments on a sent invoice (`paid:`) get none.
+    - Own series `RV/{FY}/0001`, one per milestone (`ReceiptVoucher`). Lines and tax come from the milestone's frozen lines, so the later invoice charges the same tax. Regular scheme → RECEIPT VOUCHER with CGST/SGST or IGST; composition/unregistered → PAYMENT RECEIPT without tax.
+    - The contractor gets the PDF on WhatsApp to forward (nothing goes to the customer automatically). The customer's pay page shows "Download receipt" (`/r/{public_token}.pdf`). On the dashboard it's under the quote's payment stages (`GET /api/receipts/{id}/pdf`). PDFs render on first use (`receipts.load_pdf`).
+    - That stage's later invoice says the amount was received against the voucher (`receipts.advance_note` → `render_quote_pdf(extra_terms=...)`).
+    - Not built: refund voucher (Rule 51) when a job is cancelled after an advance.
 - **Redesign (2026-12-04, live):** Spotify-inspired look from the getdesign.md "spotify" DESIGN.md, adapted to our brand (no Spotify name/logo/art). Rules and tokens in `DESIGN.md`.
   - Dashboard: dark by default with a light / dark / system switch (`components/theme-toggle.tsx`; default set in `app/layout.tsx`), Figtree font, two-panel shell on desktop and bottom tabs on phones, new home page (IST greeting, shortcut tiles, stat cards, track-list quotes), every page restyled.
   - Public site: landing page (`site.py`, with a WhatsApp phone mock-up), privacy and `/pay/{token}` share `app/web_style.py`; they follow the device light/dark setting, no JS or web fonts. The `<h1>Mannchaha</h1>` and the who-it's-for / how-it-works wording stay for Meta's business checks.
@@ -37,7 +43,7 @@ A WhatsApp-only quoting product for small Indian contractors (interiors, modular
 - Pilot (10–20 contractors in Pune) not started: onboard them with `POST /admin/contractors`, watch `/admin/metrics`.
 - Not verified against a real S3/R2 bucket.
 - Langfuse deferred: the `llm_call` log lines cover cost per quote for now.
-- Not built from the plan's 3c: a receipt voucher for advances, and Razorpay payment webhooks.
+- Not built from the plan's 3c: Razorpay payment webhooks (and a refund voucher for cancelled jobs).
 - Next: unblock Meta (payment method, business verification, display name, `login_otp`) → finish the end-to-end test on WhatsApp (quote → send to a second phone → Accept → pay page → "paisa aa gaya" → dashboard login) → Indian number → the Pune pilot, then Phase 6 (Razorpay webhooks, Tally export, multi-user).
 
 ## Commands (run from `backend/`)
@@ -58,7 +64,7 @@ A WhatsApp-only quoting product for small Indian contractors (interiors, modular
 ## Architecture (`backend/app/`)
 | File | Role |
 |---|---|
-| `main.py` | FastAPI webhook: verify, `X-Hub-Signature-256` check, then the dedupe row and a job are written in **one transaction** (no work in the request). Also admin routes (`X-Admin-Token`), `/pay/{token}`, `/q/{token}.pdf`, and the public pages `/` (`site.py`, home page for Meta's business checks) and `/privacy` (`privacy.py`) |
+| `main.py` | FastAPI webhook: verify, `X-Hub-Signature-256` check, then the dedupe row and a job are written in **one transaction** (no work in the request). Also admin routes (`X-Admin-Token`), `/pay/{token}` (+ `POST /pay/{token}/decline`), `/q/{token}.pdf`, `/r/{token}.pdf` (receipt voucher), and the public pages `/` (`site.py`, home page for Meta's business checks) and `/privacy` (`privacy.py`) |
 | `web_style.py` | Shared CSS, logo, nav and footer for the public HTML pages (`site.py`, `privacy.py`, `/pay/{token}`); light/dark via `prefers-color-scheme`, no JS or web fonts. `ICON_FILES` lists the icons `main.py` serves from `app/static/` (`/favicon.ico`, `/icon.svg`, `/apple-touch-icon.png`) |
 | `jobs.py`, `worker.py` | Durable DB job queue: at-least-once, retries with backoff then `dead`, `run_at` scheduling (for Phase 4 nudges), jobs with the same `key` (sender phone) run one at a time in order. Kinds: `wa_inbound`, `wa_status`, `quote_nudge`, `payment_reminder`, `quote_expire` (the last three are scheduled with `run_at` and re-check the quote's status when they run). Worker runs in-app by default |
 | `db.py`, `../migrations/` | Engine, naming convention, `migrate()` = `alembic upgrade head` (run at startup) |
@@ -82,6 +88,7 @@ A WhatsApp-only quoting product for small Indian contractors (interiors, modular
 | `payments/upi.py` | VPA check, advance amount, `upi://pay` URI, QR SVG (segno). Served by `GET /pay/{token}`; the PDF is at `GET /q/{token}.pdf` |
 | `auth.py`, `dashboard_api.py` | Dashboard login (WhatsApp code → `vq_session` cookie; `LoginCode` / `DashboardSession`, hashes only) and the `/api` router. `check_profile` validates contractor settings for both the dashboard and `/admin/contractors` |
 | `lifecycle.py` | Quote states after sending: `expire_if_due`, `reject(by=contractor/customer)`, `renew`, `start_validity` (sets `expires_at`, enqueues `quote_expire`). Shared by `conversation.py`, the pay page and `dashboard_api.py`; sends nothing itself |
+| `receipts.py` | Receipt vouchers for stages paid before their invoice: `issue` (called by `ledger.mark_milestone_paid`), `load_pdf` (render + store on first use), `advance_note` for the stage's later invoice. PDF in `pdf/render.render_receipt_pdf` |
 | `ledger.py` | What customers owe (`payments_due`, `upcoming_stages`) and `mark_invoice_paid` / `mark_milestone_paid`. Used by both `conversation.py` and the dashboard |
 | `metrics.py` | Pilot metrics per contractor and across the pilot (`/api/stats`, `/admin/metrics`) |
 | `pipeline/states.py`, `pipeline/phone.py` | GST state codes from a state name (place of supply); Indian mobile → E.164 digits |

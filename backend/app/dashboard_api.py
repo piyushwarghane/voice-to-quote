@@ -17,11 +17,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app import auth, ledger, lifecycle
+from app import auth, ledger, lifecycle, receipts
 from app.config import settings
 from app.db import SessionLocal
 from app.metrics import contractor_metrics
-from app.models import Contractor, Milestone, OutboundMessage, Quote, RateItem
+from app.models import Contractor, Milestone, OutboundMessage, Quote, RateItem, ReceiptVoucher
 from app.payments.upi import valid_vpa
 from app.pdf.render import pdf_filename
 from app.pipeline.bill import clean_gstin, valid_gstin
@@ -372,9 +372,11 @@ def _owned_quote(db: Session, cid: int, qid: int) -> Quote:
 
 def _milestone_out(db: Session, m: Milestone) -> dict:
     inv = db.get(Quote, m.invoice_id) if m.invoice_id else None
+    rv = receipts.for_milestone(db, m.id)
     return {"id": m.id, "seq": m.seq, "name": m.name, "percent": f"{Decimal(m.percent).normalize():f}",
             "amount": _money(m.amount), "status": m.status, "paid_at": _iso(m.paid_at),
-            "invoice": {"id": inv.id, "number": inv.number, "status": inv.status} if inv else None}
+            "invoice": {"id": inv.id, "number": inv.number, "status": inv.status} if inv else None,
+            "receipt": {"id": rv.id, "number": rv.number, "received_at": _iso(rv.received_at)} if rv else None}
 
 
 @router.get("/quotes/{qid}")
@@ -441,6 +443,18 @@ def renew_quote(qid: int, cid: int = Depends(auth.current_contractor_id)):
             raise HTTPException(409, e.message) from None
         db.commit()
         return {"ok": True, "status": q.status, "expires_at": _iso(q.expires_at)}
+
+
+@router.get("/receipts/{rid}/pdf")
+async def receipt_pdf(rid: int, cid: int = Depends(auth.current_contractor_id)):
+    with SessionLocal() as db:
+        rv = db.get(ReceiptVoucher, rid)
+        if rv is None or rv.contractor_id != cid:
+            raise HTTPException(404, "not found")
+        data = await receipts.load_pdf(get_storage(), db, rv)
+        filename = receipts.pdf_filename(rv)
+    return Response(data, media_type="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="{filename}"', "Cache-Control": "private"})
 
 
 @router.get("/quotes/{qid}/pdf")
@@ -530,7 +544,9 @@ def mark_paid(kind: str, ref_id: int, cid: int = Depends(auth.current_contractor
             if kind == "invoice":
                 _, _, already = ledger.mark_invoice_paid(db, c, ref_id)
             elif kind == "milestone":
-                _, _, already = ledger.mark_milestone_paid(db, c, ref_id)
+                ms, _, already = ledger.mark_milestone_paid(db, c, ref_id)
+                rv = receipts.for_milestone(db, ms.id)
+                return {"ok": True, "already_paid": already, "receipt": rv.number if rv else None}
             else:
                 raise HTTPException(404, "not found")
         except ledger.PaymentError:

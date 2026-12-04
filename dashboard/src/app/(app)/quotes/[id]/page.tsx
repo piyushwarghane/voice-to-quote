@@ -202,6 +202,14 @@ function QuoteDetail() {
                             <>Invoice <Link className="font-bold text-brand-ink hover:underline" href={`/quotes/${m.invoice.id}`}>{m.invoice.number ?? "draft"}</Link></>
                           ) : "No invoice yet"}
                           {m.paid_at && ` · paid ${date(m.paid_at)}`}
+                          {m.receipt && (
+                            <>
+                              {" · "}
+                              <a className="font-bold text-brand-ink hover:underline" href={`/api/receipts/${m.receipt.id}/pdf`} target="_blank" rel="noreferrer">
+                                Receipt {m.receipt.number}
+                              </a>
+                            </>
+                          )}
                         </p>
                       </div>
                       <div className="flex shrink-0 items-center gap-2">

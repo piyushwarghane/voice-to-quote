@@ -11,7 +11,7 @@ from pathlib import Path
 from fpdf import FPDF
 
 from app.config import settings
-from app.models import Contractor, Quote
+from app.models import Contractor, Milestone, Quote, ReceiptVoucher
 from app.pipeline.gst import IST, Totals
 from app.pipeline.states import state_name
 from app.pipeline.words import amount_in_words, inr
@@ -57,7 +57,7 @@ def doc_title(kind: str, doc_type: str) -> str:
     return "QUOTATION" if doc_type == "tax_invoice" else "QUOTATION (Bill of Supply)"
 
 
-def render_quote_pdf(contractor: Contractor, quote: Quote, totals: Totals) -> bytes:
+def render_quote_pdf(contractor: Contractor, quote: Quote, totals: Totals, extra_terms: list[str] | None = None) -> bytes:
     invoice = quote.kind == "invoice"
     noun = "Invoice" if invoice else "Quotation"
     pdf = _PDF(format="A4")
@@ -171,7 +171,8 @@ def render_quote_pdf(contractor: Contractor, quote: Quote, totals: Totals) -> by
         terms = ["Reverse charge: No."] if totals.doc_type == "tax_invoice" else []  # Rule 46
     else:
         terms = [f"Quotation valid for {settings.quote_valid_days} days.", "Measurements are approximate; final bill as per actual work."]
-    if contractor.upi_vpa:
+    terms += extra_terms or []
+    if contractor.upi_vpa and not extra_terms:
         terms.append(f"Payments by UPI to: {contractor.upi_vpa}")
     pdf.ln(4)
     if terms:
@@ -189,4 +190,112 @@ def render_quote_pdf(contractor: Contractor, quote: Quote, totals: Totals) -> by
         pdf.set_font(FONT, "", 9)
         pdf.cell(w, 5, "Authorised signatory", align="R", new_x="LMARGIN", new_y="NEXT")
 
+    return bytes(pdf.output())
+
+
+def render_receipt_pdf(contractor: Contractor, quote: Quote, ms: Milestone, rv: ReceiptVoucher, totals: Totals) -> bytes:
+    """Receipt voucher (CGST Rule 50, gst-rules rule 8) for an advance / stage paid before its invoice.
+    Composition and unregistered contractors collect no GST: a plain payment receipt without tax lines. [CA]"""
+    taxed = totals.doc_type == "tax_invoice"
+    pdf = _PDF(format="A4")
+    pdf.footer_text = f"Receipt {rv.number} | Generated on WhatsApp"
+    pdf.set_auto_page_break(auto=True, margin=18)
+    pdf.add_page()
+    w = pdf.epw
+
+    # Supplier: name, address, GSTIN (Rule 50(a))
+    pdf.set_font(FONT, "B", 16)
+    pdf.cell(w, 8, _t(contractor.business_name), new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font(FONT, "", 9)
+    if contractor.address:
+        pdf.multi_cell(w, 4.5, _t(contractor.address), new_x="LMARGIN", new_y="NEXT")
+    meta = [f"Phone: +{contractor.wa_phone}"] + ([f"GSTIN: {contractor.gstin}"] if contractor.gstin else [])
+    pdf.cell(w, 5, _t("   |   ".join(meta)), new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(3)
+    pdf.set_font(FONT, "B", 13)
+    pdf.cell(w, 8, "RECEIPT VOUCHER" if taxed else "PAYMENT RECEIPT", align="C", new_x="LMARGIN", new_y="NEXT")
+
+    # Serial number, date (b, c); recipient name, address, GSTIN (d); place of supply (h)
+    date = rv.received_at if rv.received_at.tzinfo else rv.received_at.replace(tzinfo=timezone.utc)
+    pdf.set_font(FONT, "", 9.5)
+    pdf.cell(w / 2, 5, _t(f"Received from: {quote.customer_name or '-'}"))
+    pdf.cell(w / 2, 5, _t(f"Receipt No: {rv.number}"), align="R", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(w / 2, 5, _t(f"Address: {quote.site_address or '-'}"))
+    pdf.cell(w / 2, 5, f"Date: {date.astimezone(IST).strftime('%d-%m-%Y')}", align="R", new_x="LMARGIN", new_y="NEXT")
+    if quote.customer_phone:
+        pdf.cell(w, 5, _t(f"Phone: {quote.customer_phone}"), new_x="LMARGIN", new_y="NEXT")
+    if quote.customer_gstin:
+        pdf.cell(w, 5, _t(f"Customer GSTIN: {quote.customer_gstin}"), new_x="LMARGIN", new_y="NEXT")
+    pos = quote.site_state_code or contractor.state_code
+    if state_name(pos):
+        pdf.cell(w, 5, _t(f"Place of supply: {state_name(pos)} ({pos})"), new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(w, 5, _t(f"Against quotation {quote.number} - {ms.name} ({fmt_qty(ms.percent)}%)"),
+             new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(3)
+
+    # Description of the supply (e); amount (f); rate and tax (g)
+    cols = [("Description", 96), ("HSN/SAC", 22), ("GST%", 16), ("Taxable value", 32)] if taxed else         [("Description", 118), ("HSN/SAC", 22), ("Amount", 32)]
+    scale = w / sum(cw for _, cw in cols)
+    cols = [(n, cw * scale) for n, cw in cols]
+    pdf.set_font(FONT, "B", 9)
+    pdf.set_fill_color(235, 240, 248)
+    for name, cw in cols:
+        pdf.cell(cw, 7, name, border=1, fill=True, align="C")
+    pdf.ln()
+    pdf.set_font(FONT, "", 9)
+    for ln in rv.lines or []:
+        cells = [ln["description"], ln.get("hsn_sac") or ""] + ([fmt_qty(ln["gst_rate"])] if taxed else []) +             [inr(ln["amount"])]
+        aligns = ["L", "C"] + (["C"] if taxed else []) + ["R"]
+        h = max(1, len(pdf.multi_cell(cols[0][1], 5, _t(cells[0]), dry_run=True, output="LINES"))) * 5
+        y, x = pdf.get_y(), pdf.l_margin
+        for col, (text, align, (_, cw)) in enumerate(zip(cells, aligns, cols)):
+            pdf.set_xy(x, y)
+            if col == 0:
+                pdf.multi_cell(cw, 5, _t(text), border=1, align=align, max_line_height=5)
+                pdf.set_xy(x, y)
+                pdf.cell(cw, h, "", border=1)
+            else:
+                pdf.cell(cw, h, _t(text), border=1, align=align)
+            x += cw
+        pdf.set_xy(pdf.l_margin, y + h)
+
+    pdf.ln(2)
+    label_w, val_w = w * 0.75, w * 0.25
+
+    def row(label: str, value, bold: bool = False):
+        pdf.set_font(FONT, "B" if bold else "", 10 if bold else 9.5)
+        pdf.cell(label_w, 6, _t(label), align="R")
+        pdf.cell(val_w, 6, f"₹ {inr(value)}", align="R", new_x="LMARGIN", new_y="NEXT")
+
+    if taxed:
+        row("Taxable value", totals.subtotal)
+        for sl in totals.slabs:
+            if totals.inter_state:
+                row(f"IGST @ {fmt_qty(sl.rate)}%", sl.igst)
+            else:
+                half = fmt_qty(sl.rate / 2)
+                row(f"CGST @ {half}%", sl.cgst)
+                row(f"SGST @ {half}%", sl.sgst)
+        if totals.round_off:
+            row("Round off", totals.round_off)
+    row("Amount received", rv.amount, bold=True)
+    pdf.ln(2)
+    pdf.set_font(FONT, "I", 9)
+    pdf.multi_cell(w, 5, _t(amount_in_words(rv.amount)), new_x="LMARGIN", new_y="NEXT")
+
+    notes = ["Reverse charge: No."] if taxed else         ["Composition taxable person / unregistered supplier, not eligible to collect tax on supplies."]
+    notes.append(f"The {'tax invoice' if taxed else 'bill'} for this stage will be issued against this receipt; "
+                 f"remaining stages of quotation {quote.number} are billed separately.")
+    pdf.ln(3)
+    pdf.set_font(FONT, "", 9)
+    for t in notes:
+        pdf.multi_cell(w, 5, _t(f"- {t}"), new_x="LMARGIN", new_y="NEXT")
+
+    # Signature (Rule 50(j))
+    pdf.ln(10)
+    pdf.set_font(FONT, "B", 9.5)
+    pdf.cell(w, 5, _t(f"For {contractor.business_name}"), align="R", new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(8)
+    pdf.set_font(FONT, "", 9)
+    pdf.cell(w, 5, "Authorised signatory", align="R", new_x="LMARGIN", new_y="NEXT")
     return bytes(pdf.output())

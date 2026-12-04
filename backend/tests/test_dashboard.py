@@ -170,7 +170,8 @@ async def test_customers_and_payments_and_mark_paid(contractor):
         assert (due["kind"], due["ref_id"]) == ("milestone", adv.id) and "Advance 40%" in due["label"]
         assert [u["milestone_id"] for u in p["upcoming"]] == [bal.id]
 
-        assert client.post(f"/api/payments/milestone/{adv.id}/paid").json() == {"ok": True, "already_paid": False}
+        r = client.post(f"/api/payments/milestone/{adv.id}/paid").json()
+        assert r["ok"] and r["already_paid"] is False and r["receipt"].startswith("RV/")  # paid before its invoice
         assert client.post(f"/api/payments/milestone/{adv.id}/paid").json()["already_paid"] is True
         assert _ms(qid)[0].status == "paid"
         p = client.get("/api/payments").json()

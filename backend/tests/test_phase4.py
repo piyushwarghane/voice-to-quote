@@ -204,7 +204,9 @@ async def test_advance_paid_on_quote_page_then_invoiced_as_paid(contractor):
     assert kind == "buttons" and "Advance 40%" in body and buttons[0] == (f"msp:{ms[0].id}", "✅ Haan, paid")
     await convo.handle(Inbound("p2", PHONE, "button", button_id=f"msp:{ms[0].id}"))
     assert _ms(qid)[0].status == "paid"
-    assert "Agla stage: Balance 60%" in wa.sent[-1][1]
+    kind, doc = wa.sent[-1]  # the receipt voucher, for the contractor to forward
+    assert kind == "document" and doc.filename.startswith("Receipt-RV-") and doc.data.startswith(b"%PDF")
+    assert "Agla stage: Balance 60%" in wa.captions[-1] and "Receipt RV/" in wa.captions[-1]
     from app.main import app
     with TestClient(app) as client:
         assert "Payment received" in client.get(f"/pay/{_q(qid).public_token}").text

@@ -107,6 +107,7 @@ export type MilestoneOut = {
   status: "pending" | "invoiced" | "paid";
   paid_at: string | null;
   invoice: { id: number; number: string | null; status: string } | null;
+  receipt: { id: number; number: string; received_at: string } | null;
 };
 
 export type QuoteDetail = QuoteRow & {

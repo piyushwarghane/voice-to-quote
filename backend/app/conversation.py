@@ -27,6 +27,7 @@ Phase 4, payments (contractor):
     invoice sent -> payment_reminder template at +3 and +7 days until it is marked paid
     "paisa aa gaya" -> which payment? -> tap -> [invoice: paid] / milestone paid, reminders stop
     "hisaab" -> list of what customers still owe
+    stage paid before its invoice ("advance aa gaya" -> tap) -> receipt voucher PDF to the contractor (receipts.py)
     "Patil ne mana kar diya" -> which quote? -> tap -> [quote: rejected], reminders stop (customer not told)
     Renew tap on an expired / rejected quote -> back to sent/viewed for QUOTE_VALID_DAYS more
 
@@ -51,7 +52,7 @@ from app.config import settings
 from app.db import SessionLocal
 from app.jobs import PAYMENT_REMINDER as PAYMENT_REMINDER_JOB
 from app.jobs import QUOTE_NUDGE, WA_INBOUND, enqueue
-from app import ledger, lifecycle
+from app import ledger, lifecycle, receipts
 from app.ledger import INVOICE_SENT_STATES, Due, PaymentError, milestones_of  # noqa: F401  (re-exported)
 from app.models import (Contractor, InboundMessage, Job, Milestone, OutboundMessage, PendingMedia, Quote,
                         RateCardDraft, RateItem)
@@ -959,8 +960,19 @@ class Conversation:
         if already:
             await self.wa.send_text(c.wa_phone, f"{ms.name} pehle hi paid hai.")
             return
-        await self.wa.send_text(c.wa_phone, f"✅ {ledger.who(quote)} — {ms.name} ₹{_rupees(ms.amount)} paid "
-                                            f"(quote {quote.number}).{self._next_stage_hint(db, ms)}")
+        text = f"✅ {ledger.who(quote)} — {ms.name} ₹{_rupees(ms.amount)} paid (quote {quote.number})."
+        rv = receipts.for_milestone(db, ms.id)
+        if rv is None:
+            await self.wa.send_text(c.wa_phone, text + self._next_stage_hint(db, ms))
+            return
+        try:
+            doc = Doc(await receipts.load_pdf(self.storage, db, rv), receipts.pdf_filename(rv))
+            await self.wa.send_document(c.wa_phone, doc, caption=f"{text}\n🧾 Receipt {rv.number} — customer ko forward "
+                                                                 f"kar dijiye.{self._next_stage_hint(db, ms)}")
+        except Exception:  # the payment is recorded; the receipt is also on the dashboard and the pay page
+            log.exception("receipt %s not sent", rv.id)
+            await self.wa.send_text(c.wa_phone, f"{text}\n🧾 Receipt {rv.number} bana hai (dashboard par)."
+                                                f"{self._next_stage_hint(db, ms)}")
 
     def _next_stage_hint(self, db: Session, ms: Milestone | None) -> str:
         if ms is None:
@@ -1191,7 +1203,11 @@ class Conversation:
             return await self.transcribe(path)
 
     async def _store_pdf(self, c: Contractor, quote: Quote, totals) -> Doc:
-        doc = Doc(render_quote_pdf(c, quote, totals), pdf_filename(quote.number, quote.kind))
+        extra = None
+        if quote.kind == "invoice" and (db := Session.object_session(quote)) is not None:
+            note = receipts.advance_note(db, quote)  # stage paid earlier: tie the invoice to its receipt voucher
+            extra = [note] if note else None
+        doc = Doc(render_quote_pdf(c, quote, totals, extra), pdf_filename(quote.number, quote.kind))
         quote.pdf_key = f"pdfs/{c.id}/{doc.filename}"
         await self.storage.put(quote.pdf_key, doc.data, doc.mime)
         return doc

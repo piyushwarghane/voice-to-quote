@@ -11,6 +11,7 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app import receipts
 from app.models import Contractor, Milestone, Quote
 from app.pipeline.followups import pct_text
 from app.pipeline.words import inr
@@ -130,7 +131,9 @@ def mark_invoice_paid(db: Session, c: Contractor, invoice_id: int, now: datetime
 def mark_milestone_paid(db: Session, c: Contractor, milestone_id: int, now: datetime | None = None
                         ) -> tuple[Milestone, Quote, bool]:
     """A stage of an accepted quote paid before (or without) its own invoice, e.g. the advance asked on
-    the quote's pay page. Returns (milestone, quote, was already paid). Commits."""
+    the quote's pay page. Returns (milestone, quote, was already paid). Commits.
+    If the stage's invoice hasn't been sent, a receipt voucher is issued in the same transaction
+    (gst-rules rule 8; see receipts.py)."""
     ms = db.get(Milestone, milestone_id)
     quote = db.get(Quote, ms.quote_id) if ms else None
     if quote is None or quote.contractor_id != c.id or quote.status != "accepted":
@@ -138,5 +141,7 @@ def mark_milestone_paid(db: Session, c: Contractor, milestone_id: int, now: date
     if ms.status == "paid":
         return ms, quote, True
     ms.status, ms.paid_at = "paid", now or datetime.now(timezone.utc)
+    if not invoice_sent(db, ms):
+        receipts.issue(db, c, ms, quote)
     db.commit()
     return ms, quote, False

@@ -120,6 +120,27 @@ class Milestone(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class ReceiptVoucher(Base):
+    """GST receipt voucher (Rule 50, gst-rules rule 8) for a payment stage paid before its own invoice was
+    issued, e.g. the advance. One per milestone. Its lines and tax are the milestone's frozen lines, so the
+    stage's later invoice charges exactly what this voucher shows."""
+
+    __tablename__ = "receipt_vouchers"
+    __table_args__ = (UniqueConstraint("contractor_id", "number"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    contractor_id: Mapped[int] = mapped_column(ForeignKey("contractors.id"), index=True)
+    quote_id: Mapped[int] = mapped_column(ForeignKey("quotes.id"), index=True)  # the accepted quote
+    milestone_id: Mapped[int] = mapped_column(ForeignKey("milestones.id"), unique=True)
+    number: Mapped[str] = mapped_column(String(16))  # RV/{FY}/0001, own series
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 2))  # amount received (incl. GST)
+    lines: Mapped[list] = mapped_column(JSON, default=list)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    public_token: Mapped[str] = mapped_column(String(32), unique=True)  # customer link /r/{token}.pdf
+    pdf_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class PendingMedia(Base):
     """Photos received before the voice note they belong to."""
 

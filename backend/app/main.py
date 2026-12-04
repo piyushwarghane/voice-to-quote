@@ -21,12 +21,12 @@ from app.dashboard_api import router as dashboard_router
 from app.privacy import privacy_page
 from app.site import home_page
 from app.web_style import ICON_FILES, document
-from app import lifecycle
+from app import lifecycle, receipts
 from app.conversation import Conversation, Inbound, StatusUpdate, amount_due
 from app.db import SessionLocal, init_db
 from app.jobs import enqueue
 from app.metrics import pilot_metrics
-from app.models import Contractor, InboundMessage, Quote, RateItem
+from app.models import Contractor, InboundMessage, Milestone, Quote, RateItem, ReceiptVoucher
 from app.observability import init_observability
 from app.pdf.render import pdf_filename
 from app.payments.upi import qr_svg, upi_uri, valid_vpa
@@ -278,6 +278,9 @@ def pay_page(token: str):
         elif paid:
             label = "Paid"
             pay = '<p class="paid">✅ Payment received. Thank you!</p>'
+            if (rv := _receipt_for(db, q)) is not None:
+                pay += (f'<a class="btn" href="/r/{html.escape(rv.public_token)}.pdf">Download receipt '
+                        f'{html.escape(rv.number)}</a>')
         elif valid_vpa(c.upi_vpa):
             uri = upi_uri(c.upi_vpa, c.business_name, amount, f"{'Invoice' if invoice else 'Quote'} {q.number}")
             pay = (f'<a class="btn green" href="{html.escape(uri)}">Pay with any UPI app</a>'
@@ -292,6 +295,27 @@ def pay_page(token: str):
             label=html.escape(label), pay=pay, pdf=f"/q/{html.escape(token)}.pdf",
         )
         return document(title=f"Pay {c.business_name}", body=body, extra_css=PAY_CSS)
+
+
+def _receipt_for(db, q: Quote) -> ReceiptVoucher | None:
+    """The receipt voucher for what the pay page asked: the quote's first stage, or the invoice's stage."""
+    if q.kind == "invoice":
+        ms = db.scalar(select(Milestone).where(Milestone.invoice_id == q.id))
+    else:
+        ms = db.scalar(select(Milestone).where(Milestone.quote_id == q.id).order_by(Milestone.seq).limit(1))
+    return receipts.for_milestone(db, ms.id) if ms else None
+
+
+@app.get("/r/{token}.pdf")
+async def receipt_pdf(token: str):
+    with SessionLocal() as db:
+        rv = db.scalar(select(ReceiptVoucher).where(ReceiptVoucher.public_token == token)) if token else None
+        if rv is None:
+            raise HTTPException(404, "not found")
+        data = await receipts.load_pdf(get_storage(), db, rv)
+        filename = receipts.pdf_filename(rv)
+    return Response(data, media_type="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="{filename}"', "Cache-Control": "private"})
 
 
 @app.get("/q/{token}.pdf")

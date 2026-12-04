@@ -21,8 +21,10 @@ export default function PaymentsPage() {
   async function markPaid(d: Due) {
     setBusy(true);
     try {
-      await send("POST", `/api/payments/${d.kind}/${d.ref_id}/paid`);
-      toast.success(`${d.who}: ${inr(d.amount)} marked as received`);
+      const r = await send<{ receipt?: string | null }>("POST", `/api/payments/${d.kind}/${d.ref_id}/paid`);
+      toast.success(`${d.who}: ${inr(d.amount)} marked as received`, {
+        description: r.receipt ? `Receipt voucher ${r.receipt} issued. Find it on the quote.` : undefined,
+      });
       setConfirming(null);
       await mutate();
       mutateAll("/api/stats");

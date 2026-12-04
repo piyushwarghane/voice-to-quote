@@ -26,6 +26,7 @@ class FakeWA:
         self.sent: list[tuple[str, object]] = []
         self.log: list[tuple[str, str, object]] = []  # (to, kind, payload)
         self.fail_templates = False
+        self.captions: list[str] = []  # of documents, in order
 
     def _rec(self, to, kind, obj):
         self.sent.append((kind, obj))
@@ -45,6 +46,7 @@ class FakeWA:
 
     async def send_document(self, to, doc, caption=""):
         assert isinstance(doc, Doc)
+        self.captions.append(caption)
         self._rec(to, "document", doc)
 
     async def upload_media(self, doc):
