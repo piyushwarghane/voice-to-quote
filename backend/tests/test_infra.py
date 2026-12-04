@@ -318,6 +318,13 @@ def test_home_page_is_public_and_names_the_business(monkeypatch):
         assert r.status_code == 200 and "text/html" in r.headers["content-type"]
         assert "<h1>Mannchaha</h1>" in r.text and 'href="/privacy"' in r.text
         assert "Message the Mannchaha WhatsApp number." in r.text  # no email set
+        # Meta domain verification: the tag must be in the home page's <head>.
+        head = r.text.split("</head>")[0]
+        assert '<meta name="facebook-domain-verification" content="qdb06cq6ru8u9925p0rsm5h7kumz4y">' in head
+        assert "facebook-domain-verification" not in client.get("/privacy").text
+
+        monkeypatch.setattr(settings, "meta_domain_verification", "")
+        assert "facebook-domain-verification" not in client.get("/").text
 
         monkeypatch.setattr(settings, "privacy_contact_email", "a<b>@example.com")
         monkeypatch.setattr(settings, "public_base_url", "https://example.in/")

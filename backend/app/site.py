@@ -165,4 +165,5 @@ def home_page() -> str:
         description="Mannchaha turns a contractor's voice note into a priced quotation and GST invoice on WhatsApp.",
         body=body,
         extra_css=_CSS,
+        meta={"facebook-domain-verification": settings.meta_domain_verification.strip()},
     )

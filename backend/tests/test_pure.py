@@ -347,3 +347,20 @@ def test_template_bodies_follow_meta_rules():
             assert not re.match(r"\s*\{\{", text) and not re.search(r"\}\}\W*$", text), t["name"]
             assert len(comp["example"]["body_text"][0]) == len(nums), t["name"]
             assert t["category"] == "UTILITY", t["name"]
+
+
+def test_create_templates_only_selects_named_templates():
+    import pytest
+
+    from scripts.create_templates import _has_document_header, selected_names
+    from app.whatsapp.templates import definitions
+
+    everything = selected_names(None)
+    assert "login_otp" in everything and "quote_sent" in everything
+    assert selected_names(["login_otp"]) == {"login_otp"}
+    with pytest.raises(ValueError, match="Unknown template"):
+        selected_names(["login_opt"])
+    by_name = {t["name"]: t for t in definitions("")}
+    # login_otp alone needs no sample-PDF upload; quote_sent does.
+    assert not _has_document_header(by_name["login_otp"])
+    assert _has_document_header(by_name["quote_sent"])

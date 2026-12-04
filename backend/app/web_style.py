@@ -83,9 +83,15 @@ LOGO_SVG = (  # same geometry as scripts/make_icons.py and dashboard/src/compone
 ICON_FILES = {"favicon.ico": "image/x-icon", "icon.svg": "image/svg+xml", "apple-touch-icon.png": "image/png"}
 
 
-def document(*, title: str, description: str = "", body: str, extra_css: str = "") -> str:
-    """A full HTML page with the shared styles. `title` and `description` are escaped; `body` is trusted HTML."""
+def document(
+    *, title: str, description: str = "", body: str, extra_css: str = "", meta: dict[str, str] | None = None
+) -> str:
+    """A full HTML page with the shared styles. `title`, `description` and `meta` (extra <meta name=...> tags,
+    empty values skipped) are escaped; `body` is trusted HTML."""
     desc = f'<meta name="description" content="{html.escape(description)}">\n' if description else ""
+    desc += "".join(
+        f'<meta name="{html.escape(k)}" content="{html.escape(v)}">\n' for k, v in (meta or {}).items() if v
+    )
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width,initial-scale=1">\n'

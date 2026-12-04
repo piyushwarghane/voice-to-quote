@@ -44,11 +44,12 @@ A WhatsApp-only quoting product for small Indian contractors (interiors, modular
   - The local `backend/.env` `ADMIN_TOKEN` matches production, so `/admin/*` can be called from here.
   - Contractor id 1 ("Enror", the owner's own number, unregistered, state 27, 40% advance, demo rate card of 11 items) was created with `POST /admin/contractors`.
   - First live test (2026-12-03): webhook → Sarvam transcript → Claude extraction/reply all worked; an open draft (quote 1, customer "Patil", `awaiting_confirm`) is left over. A bare "Hi" started that draft. Since then, small talk with no draft open ("Hi", "namaste ji", "ok thanks", only emoji: `followups.is_greeting`) gets `conversation.greeting_hint` (how to send a voice note / *bill banao* / *hisaab*) instead of going to Claude; with a draft open it is still a reply to that draft.
-- **Blocked on Meta (2026-12-04): nothing outbound is delivered.** Inbound works. Check with `GET /{WA_PHONE_NUMBER_ID}?fields=health_status` (Graph API, `WA_ACCESS_TOKEN`):
-  - WABA `BLOCKED`, error 141006 *payment method* → status webhooks say `131031 Business Account locked`. Fix: add a card in WhatsApp Manager → Payment methods (owner adding it soon).
-  - Business 141010 *not verified* → owner is getting a Udyam certificate to start Meta business verification.
-  - Send API returns `131037` *display name needs approval* for the number. The number is **+1 555-898-1806, display name "Mannchaha"**, a Meta-provided number in LIVE mode (TIER_250), not the sandbox test number (no recipient allowlist). An Indian number is wanted before the pilot.
-- **Templates were submitted to Meta (2026-12-03)**: the 7 UTILITY ones are `PENDING` review. **`login_otp` is missing** from the account (its submission likely failed); resubmit it alone once the account is unblocked. Status: `.venv/Scripts/python -m scripts.create_templates --status`.
+- **Meta status (re-checked 2026-12-04 after the owner added a payment method).** Check with `GET /{WA_PHONE_NUMBER_ID}?fields=health_status` (Graph API, `WA_ACCESS_TOKEN`):
+  - WABA: `AVAILABLE` (the 141006 payment-method lock is gone; currency INR). The token is a permanent System User token (`debug_token`: `expires_at` 0).
+  - Phone +1 555-898-1806, display name "Mannchaha": `CONNECTED`, quality GREEN, TIER_250, `name_status` `AVAILABLE_WITHOUT_REVIEW`; health `LIMITED` ("message limit will increase after the display name is approved"). A Meta-provided number in LIVE mode, not the sandbox test number. An Indian number is wanted before the pilot.
+  - Business: still 141010 *not verified*, WABA `account_review_status` `PENDING` → owner is getting a Udyam certificate to start Meta business verification.
+  - Sending is not yet confirmed: no outbound message has been tried since the payment method was added (the next "Hi" from the owner's phone will show it).
+- **Templates**: the 7 UTILITY ones are `APPROVED` (2026-12-04). **`login_otp` cannot be created yet**: `--only login_otp` returns code 10 / subcode 2388185 "does not have permission to create message template", because Meta allows AUTHENTICATION templates only for verified businesses. Resubmit after business verification: `.venv/Scripts/python -m scripts.create_templates --only login_otp`. Until then, dashboard login works only inside the contractor's 24 h window (message the bot first). Status: `.venv/Scripts/python -m scripts.create_templates --status`.
 - Backups verified (2026-12-04): ubuntu crontab `0 21 * * *` UTC (02:30 IST) runs `deploy/backup.sh` (DB dump + files volume, 14 days). The VM's `backend/.env` says `DATA_DIR=./data` (laptop copy); `docker-compose.prod.yml` forces `DATA_DIR=/data` so uploads land on the backed-up `appdata` volume (`test_prod_compose_keeps_uploaded_files_on_the_backed_up_volume`).
 - R2 storage not used (pilot runs `STORAGE_BACKEND=local`).
 - Pilot (10–20 contractors in Pune) not started: onboard them with `POST /admin/contractors`, watch `/admin/metrics`.
@@ -68,7 +69,7 @@ A WhatsApp-only quoting product for small Indian contractors (interiors, modular
   - a "cash" label on recorded payments ("Patil ne 10000 cash diya");
   - the composition scheme for registered contractors (**[CA]**: works-contractor eligibility).
 - Offered and not started: a step-by-step end-to-end test checklist (what to send, what to expect) for when Meta unblocks, and a one-page Hinglish how-to for pilot contractors.
-- Next: unblock Meta (payment method + INR billing before 2026-12-31, business verification, display name, `login_otp`, confirm a permanent System User token).
+- Next: confirm a real send works, then business verification (which unlocks `login_otp` and a higher limit).
   - Then the end-to-end test on WhatsApp. Main loop: quote → send to a second phone → Accept → pay page → dashboard login.
   - The 2026-12-04 features, none of which has reached a real phone yet:
     - a part advance by UPI → forward the SMS → "✅ ₹X mark karo" → receipt; then the rest → second receipt; the same SMS again → "pehle hi record";

@@ -3,6 +3,7 @@
     .venv/Scripts/python -m scripts.create_templates            # submit all
     .venv/Scripts/python -m scripts.create_templates --dry-run  # print the payloads only
     .venv/Scripts/python -m scripts.create_templates --status   # show approval status
+    .venv/Scripts/python -m scripts.create_templates --only login_otp   # submit just these (repeatable)
 
 Needs WA_ACCESS_TOKEN (system-user token with whatsapp_business_management), WA_WABA_ID, WA_APP_ID
 and PUBLIC_BASE_URL in .env. The URL button in the templates is fixed to PUBLIC_BASE_URL at
@@ -51,6 +52,21 @@ def upload_sample_handle(client: httpx.Client) -> str:
     return r.json()["h"]
 
 
+def selected_names(only: list[str] | None) -> set[str]:
+    """Template names to submit: all of them, or the --only ones (unknown names are an error)."""
+    known = [t["name"] for t in definitions("")]
+    if not only:
+        return set(known)
+    unknown = sorted(set(only) - set(known))
+    if unknown:
+        raise ValueError(f"Unknown template(s): {', '.join(unknown)}. Known: {', '.join(known)}")
+    return set(only)
+
+
+def _has_document_header(t: dict) -> bool:
+    return any(c.get("type") == "HEADER" and c.get("format") == "DOCUMENT" for c in t["components"])
+
+
 def main() -> int:
     # The templates contain ₹; a Windows console (cp1252) can't print it.
     sys.stdout.reconfigure(encoding="utf-8")
@@ -58,7 +74,14 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--status", action="store_true")
+    ap.add_argument("--only", action="append", metavar="NAME",
+                    help="submit only this template (repeat for more); approved ones are left alone")
     args = ap.parse_args()
+    try:
+        names = selected_names(args.only)
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 1
 
     if args.dry_run:
         print(json.dumps(definitions("<sample-pdf-handle>"), indent=2, ensure_ascii=False))
@@ -81,9 +104,13 @@ def main() -> int:
                 print(f"{t['name']:<20} {t['language']:<6} {t['category']:<10} {t['status']} {t.get('rejected_reason') or ''}")
             return 0
 
-        handle = upload_sample_handle(client)
+        # Only templates with a DOCUMENT header need Meta's sample-file handle.
+        needs_pdf = any(_has_document_header(t) for t in definitions("") if t["name"] in names)
+        handle = upload_sample_handle(client) if needs_pdf else ""
         failed = 0
         for t in definitions(handle):
+            if t["name"] not in names:
+                continue
             r = client.post(f"{GRAPH}/{settings.wa_waba_id}/message_templates", headers=headers, json=t)
             if r.status_code < 400:
                 print(f"submitted {t['name']}: {r.json()}")

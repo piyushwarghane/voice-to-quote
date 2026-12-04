@@ -22,6 +22,9 @@ class Settings(BaseSettings):
 
     # Public https base for customer links (pay page, PDF). Must match the URL in the approved template.
     public_base_url: str = "http://localhost:8000"
+    # Meta Business Settings → Domains → mannchaha.com → "Add a meta-tag". Public by design (it is in the page);
+    # empty = no tag. Only the home page carries it.
+    meta_domain_verification: str = "qdb06cq6ru8u9925p0rsm5h7kumz4y"
     privacy_contact_email: str = ""  # shown on /privacy for data requests; empty = "message us on WhatsApp"
 
     # Speech-to-text (Sarvam)

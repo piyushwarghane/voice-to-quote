@@ -28,14 +28,15 @@ Files: `docker-compose.prod.yml`, `deploy/Caddyfile`, `deploy/backup.sh`, `.env.
 **WhatsApp number:** +1 555-898-1806, display name "Mannchaha". A Meta-provided number in LIVE mode
 (TIER_250), not the sandbox test number. Move to an Indian number before the pilot.
 
-**Meta account blockers (2026-12-04)**, from `GET https://graph.facebook.com/<ver>/<WA_PHONE_NUMBER_ID>?fields=health_status`:
-- [ ] WABA error 141006, payment method → `131031 Business Account locked` on every send. Add a card in
-      WhatsApp Manager → Settings → Payment methods (a credit card that allows international payments usually works).
+**Meta account status (re-checked 2026-12-04)**, from `GET https://graph.facebook.com/<ver>/<WA_PHONE_NUMBER_ID>?fields=health_status`:
+- [x] WABA payment method (141006): card added; WABA now `AVAILABLE`.
 - [ ] Business error 141010, not verified → Business Settings → Security Center → Start verification
       (Udyam certificate in progress; the legal name on it must match the Meta business name).
-- [ ] `131037` display name "Mannchaha" needs approval → WhatsApp Manager → Phone numbers.
-- [ ] Templates: 7 UTILITY templates submitted 2026-12-03, `PENDING`. `login_otp` is missing; resubmit it.
-      Check: `backend/.venv/Scripts/python -m scripts.create_templates --status` (from `backend/`).
+- [~] Display name "Mannchaha": `AVAILABLE_WITHOUT_REVIEW`; number health `LIMITED` until it is approved (TIER_250).
+- [x] 7 UTILITY templates `APPROVED`.
+- [ ] `login_otp`: Meta refuses to create it (code 10 / 2388185) until the business is verified. Then:
+      `backend/.venv/Scripts/python -m scripts.create_templates --only login_otp` (from `backend/`).
+- [ ] Confirm a real outbound message is delivered (none tried since the payment method was added).
 
 **Deploy log** (newest first):
 | Date | Commit | What | How |
