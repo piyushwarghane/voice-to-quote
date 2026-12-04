@@ -251,6 +251,28 @@ class Job(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
+class CustomerProof(Base):
+    """A payment screenshot / PDF receipt / bank SMS that a customer sent to the bot. Kept until the contractor
+    checks their bank and taps (cp:{id}:…) or says no; nothing is recorded from it on its own."""
+
+    __tablename__ = "customer_proofs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    contractor_id: Mapped[int] = mapped_column(ForeignKey("contractors.id"), index=True)
+    quote_id: Mapped[int] = mapped_column(ForeignKey("quotes.id"))  # the customer's latest sent quote/invoice
+    from_phone: Mapped[str] = mapped_column(String(20))
+    source: Mapped[str] = mapped_column(String(12))  # screenshot | pdf | sms
+    storage_key: Mapped[str | None] = mapped_column(Text, nullable=True)  # the picture / PDF
+    mime: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    sms_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    upi_ref: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    payee: Mapped[str | None] = mapped_column(String(120), nullable=True)  # who it says was paid
+    note: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    status: Mapped[str] = mapped_column(String(12), default="open")  # open | recorded | declined
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class Signup(Base):
     """A contractor registering over WhatsApp (app/signup.py): the current question and the answers so far.
     Deleted once the Contractor row is created or the person cancels."""

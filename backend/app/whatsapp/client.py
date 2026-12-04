@@ -33,6 +33,8 @@ class Messenger(Protocol):
 
     async def send_document(self, to: str, doc: Doc, caption: str = "") -> None: ...
 
+    async def send_image(self, to: str, doc: Doc, caption: str = "") -> None: ...
+
     async def upload_media(self, doc: Doc) -> str: ...
 
     async def send_template(self, to: str, name: str, language: str, components: list[dict]) -> str:
@@ -122,6 +124,10 @@ class WhatsAppCloud:
         await self._post_message(
             {"to": to, "type": "document", "document": {"id": media_id, "filename": doc.filename, "caption": caption}}
         )
+
+    async def send_image(self, to: str, doc: Doc, caption: str = "") -> None:
+        media_id = await self.upload_media(doc)
+        await self._post_message({"to": to, "type": "image", "image": {"id": media_id, "caption": caption}})
 
     async def send_template(self, to: str, name: str, language: str, components: list[dict]) -> str:
         return await self._post_message(

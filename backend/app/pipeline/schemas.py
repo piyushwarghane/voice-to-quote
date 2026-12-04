@@ -113,6 +113,21 @@ class PaymentProof(BaseModel):
     note: str | None = Field(description="The payment's note or message (e.g. 'Quote Q/26-27/0007'), as shown.")
 
 
+class SentPayment(BaseModel):
+    """What a payment screenshot sent by the CUSTOMER (the payer) shows. Only used to show the contractor
+    what the customer claims; the contractor checks their bank and confirms with a tap."""
+
+    is_successful_payment: bool = Field(
+        description="True if it confirms a completed payment made by the phone owner (paid / sent / debited / "
+                    "successful). False for a failed, pending or cancelled payment, or anything that is not a "
+                    "payment confirmation (a site photo, a document, a chat).")
+    amount: str | None = Field(description="Amount in rupees exactly as shown, e.g. '12,347.00'. Null if unreadable.")
+    payee_name: str | None = Field(description="Who was paid (name), as shown. Null if not shown.")
+    payee_upi_id: str | None = Field(description="The paid UPI ID (e.g. 'sharma@okaxis'), as shown. Null if not shown.")
+    upi_ref: str | None = Field(description="UPI reference / UTR / transaction ID, as shown. Null if not shown.")
+    note: str | None = Field(description="The payment's note or message (e.g. 'Quote Q/26-27/0007'), as shown.")
+
+
 # ---------- Rate card aliases (app/aliases.py) ----------
 class ItemAliases(BaseModel):
     id: int = Field(description="The item's id, exactly as given")

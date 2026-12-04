@@ -55,10 +55,10 @@ from app.db import SessionLocal
 from app.jobs import PAYMENT_REMINDER as PAYMENT_REMINDER_JOB
 from app.jobs import QUOTE_NUDGE, WA_INBOUND, enqueue
 from app import aliases, ledger, lifecycle, receipts, signup
-from app.payments.upi_sms import amount_of, parse_upi_sms
+from app.payments.upi_sms import VPA_RE, amount_of, parse_upi_sms
 from app.ledger import INVOICE_SENT_STATES, Due, PaymentError, milestones_of  # noqa: F401  (re-exported)
-from app.models import (Contractor, InboundMessage, Job, Milestone, OutboundMessage, PendingMedia, Quote,
-                        RateCardDraft, RateItem)
+from app.models import (Contractor, CustomerProof, InboundMessage, Job, Milestone, OutboundMessage, PendingMedia,
+                        Quote, RateCardDraft, RateItem)
 from app.payments.upi import payable_amount, valid_vpa
 from app.pdf.render import pdf_filename, render_quote_pdf
 from app.pipeline.bill import clean_gstin, invoice_field_questions, price_bill, valid_gstin
@@ -448,6 +448,9 @@ class Conversation:
         if action == "msp":
             await self._mark_milestone_paid(db, c, qid)
             return
+        if action in (tpl.SEE_PROOF, "cp", "cpn"):
+            await self._on_customer_proof_button(db, c, action, qid)
+            return
         if action == "rej":
             await self._mark_rejected(db, c, qid)
             return
@@ -552,12 +555,228 @@ class Conversation:
             return False
         c = db.get(Contractor, quote.contractor_id)
         who = quote.customer_name or f"+{msg.from_phone}"
-        body = msg.text if msg.kind == "text" and msg.text else f"[{msg.kind} bheja hai, seedha unse dekh lijiye]"
-        await self._notify(c, quote, f"💬 {who} (quote {quote.number}):\n{body}\n\nJawab: https://wa.me/{msg.from_phone}",
-                           (tpl.CUSTOMER_MESSAGE,
-                            tpl.customer_message_components(who, quote.number or "-", msg.from_phone)))
+        media = None  # (storage key, bytes, mime) of a picture / PDF the customer sent
+        if msg.kind in ("image", "document") and msg.media_id:
+            try:
+                media = await self._save_media(c, msg.media_id, msg.mime)
+            except Exception:
+                log.exception("customer media %s not downloaded", msg.wa_message_id)
+        # Proof of payment (UPI screenshot, PDF receipt, bank SMS): shown to the contractor with mark buttons.
+        # The customer's own words ("maine bhej diya") are not proof and are only relayed.
+        proof = await self._read_customer_proof(db, c, quote, msg, media)
+        if proof is not None:
+            await self.wa.send_text(msg.from_phone, f"👍 Payment ki jaankari {c.business_name} ko bhej di. Woh bank mein "
+                                                    "check karke confirm karenge, phir aapko yahin bata denge.")
+            await self._offer_customer_proof(db, c, proof)
+            return True
+        text = f"💬 {who} (quote {quote.number}):\n{msg.text or ''}".rstrip() + f"\n\nJawab: https://wa.me/{msg.from_phone}"
+        template = (tpl.CUSTOMER_MESSAGE, tpl.customer_message_components(who, quote.number or "-", msg.from_phone))
+        if media and self._in_window(c):  # the picture / PDF itself, not just "they sent something"
+            try:
+                key, data, mime = media
+                doc = Doc(data, f"{who}{EXT.get(mime, '.bin')}", mime)
+                if mime.startswith("image/"):
+                    await self.wa.send_image(c.wa_phone, doc, caption=text)
+                else:
+                    await self.wa.send_document(c.wa_phone, doc, caption=text)
+            except Exception:
+                log.exception("customer media not forwarded to contractor %s", c.id)
+        else:
+            if msg.kind != "text" and media is None:
+                text = text.replace("\n\nJawab:", f"\n[{msg.kind} bheja hai, seedha unse dekh lijiye]\n\nJawab:", 1)
+            await self._notify(c, quote, text, template)
         await self.wa.send_text(msg.from_phone, f"👍 {c.business_name} tak pahuncha diya. Woh jaldi jawab denge.")
         return True
+
+    # ---------- a customer sends proof of payment ----------
+    @staticmethod
+    def _in_window(c: Contractor) -> bool:
+        return bool(c.last_inbound_at and _now() - _aware(c.last_inbound_at) < CSW)
+
+    async def _read_customer_proof(self, db: Session, c: Contractor, quote: Quote, msg: Inbound,
+                                   media: tuple[str, bytes, str] | None) -> CustomerProof | None:
+        """A bank SMS the customer pasted (a debit: money they sent), or a picture / PDF that reads as a
+        completed payment. None for anything else (it is relayed instead)."""
+        if msg.kind == "text":
+            sms = parse_upi_sms(msg.text or "")
+            if sms is None or sms.is_payment_received:  # ordinary chat, or a credit SMS: not proof of paying us
+                return None
+            vpa = VPA_RE.search(sms.note or "")
+            row = CustomerProof(source="sms", sms_text=(msg.text or "")[:1000], amount=amount_of(sms),
+                                upi_ref=sms.upi_ref, payee=vpa.group(1) if vpa else None)
+        elif media is not None and (media[2].startswith("image/") or media[2] == "application/pdf"):
+            key, data, mime = media
+            try:
+                sent = await self.llm.read_sent_payment([(data, mime)])
+            except Exception:
+                log.exception("customer payment proof not read (contractor %s)", c.id)
+                return None
+            if sent is None or not sent.is_successful_payment:
+                return None
+            row = CustomerProof(source="pdf" if mime == "application/pdf" else "screenshot", storage_key=key, mime=mime,
+                                amount=amount_of(PaymentProof(is_payment_received=True, amount=sent.amount,
+                                                              payer_name=None, upi_ref=None, note=None)),
+                                upi_ref=sent.upi_ref, payee=sent.payee_upi_id or sent.payee_name, note=sent.note)
+        else:
+            return None
+        row.contractor_id, row.quote_id, row.from_phone = c.id, quote.id, msg.from_phone
+        row.upi_ref = (row.upi_ref or "")[:40] or None
+        row.payee = (row.payee or "")[:120] or None
+        row.note = (row.note or "")[:200] or None
+        db.add(row)
+        db.commit()
+        return row
+
+    async def _offer_customer_proof(self, db: Session, c: Contractor, proof: CustomerProof) -> None:
+        """Inside the contractor's 24 h window: the proof and the mark buttons. Outside it: the payment_proof
+        template, whose "See proof" tap (pv:{id}) opens the window and shows them."""
+        if self._in_window(c):
+            await self._show_customer_proof(db, c, proof)
+            return
+        quote = db.get(Quote, proof.quote_id)
+        what = f"{'invoice' if quote.kind == 'invoice' else 'quotation'} {quote.number}"
+        try:
+            await self.wa.send_template(c.wa_phone, tpl.PAYMENT_PROOF, settings.wa_template_lang,
+                                        tpl.payment_proof_components(ledger.who(quote), _rupees(proof.amount)
+                                                                     if proof.amount else "-", what, proof.id))
+        except Exception:
+            log.exception("payment_proof template not sent to contractor %s", c.id)
+
+    def _customer_dues(self, db: Session, c: Contractor, phone: str) -> list[Due]:
+        return [d for d in self._payments_due(db, c)
+                if (q := db.get(Quote, d.quote_id)) is not None and q.customer_phone == phone]
+
+    @staticmethod
+    def _proof_button(proof: CustomerProof, d: Due, amount: Decimal) -> str:
+        """cp:{proof_id}:{m|i}:{id}:{amount}: record `amount` toward this due from this proof."""
+        return f"cp:{proof.id}:{'i' if d.kind == 'invoice' else 'm'}:{d.ref_id}:{min(amount, d.amount):.2f}"
+
+    async def _show_customer_proof(self, db: Session, c: Contractor, proof: CustomerProof) -> None:
+        quote = db.get(Quote, proof.quote_id)
+        who = ledger.who(quote)
+        try:  # the proof itself first, so the contractor sees what the customer sent
+            if proof.storage_key:
+                doc = Doc(await self.storage.get(proof.storage_key), f"payment-proof{EXT.get(proof.mime or '', '.jpg')}",
+                          proof.mime or "image/jpeg")
+                send = self.wa.send_image if (proof.mime or "").startswith("image/") else self.wa.send_document
+                await send(c.wa_phone, doc, caption=f"🧾 {who} ka payment proof")
+            elif proof.sms_text:
+                await self.wa.send_text(c.wa_phone, f"🧾 {who} ka bank SMS:\n\n{proof.sms_text}")
+        except Exception:
+            log.exception("customer proof %s not shown", proof.id)
+        if proof.status == "recorded":
+            await self.wa.send_text(c.wa_phone, "✅ Yeh payment pehle hi record ho chuka hai.")
+            return
+        if proof.status == "declined":
+            await self.wa.send_text(c.wa_phone, "Isko aapne ❌ kar diya tha. Paisa aaya ho to 'Patil ka 10000 aaya' likhiye.")
+            return
+        got = f"💰 {who} ne ₹{_rupees(proof.amount)} bheja hai" if proof.amount else f"💰 {who} ne payment bheja hai"
+        if proof.upi_ref:
+            got += f" (UPI ref {proof.upi_ref})"
+        if proof.upi_ref and ledger.payment_with_ref(db, c, proof.upi_ref) is not None:
+            proof.status = "recorded"
+            db.commit()
+            await self.wa.send_text(c.wa_phone, f"{got}.\n✅ Yeh payment pehle hi record ho chuka hai.")
+            return
+        warn = ""
+        if proof.payee and "@" in proof.payee and c.upi_vpa and proof.payee.lower() != c.upi_vpa.lower():
+            warn = f"\n⚠️ Isme payment *{proof.payee}* ko gaya dikh raha hai, aapke UPI ID {c.upi_vpa} ko nahi."
+        dues = self._customer_dues(db, c, proof.from_phone)
+        if not dues:
+            await self.wa.send_text(c.wa_phone, f"{got}.{warn}\nLekin {who} ka koi baaki payment nahi hai, isliye "
+                                                "kuch record nahi kiya.")
+            return
+        caution = ("⚠️ Yeh customer ka bheja hua proof hai: pehle bank mein check kijiye, phir tap kijiye. Tap karne "
+                   "par customer ko confirm aur baaki amount bhej diya jayega.")
+        no = (f"cpn:{proof.id}", "❌ Nahi")
+        amount = proof.amount
+        hits = ledger.match_payment(dues, amount, None, proof.note) or dues
+        if len(hits) > 1:
+            pool = hits[:2]
+            lines = "\n".join(f"{i}. {d.text()}" for i, d in enumerate(pool, 1))
+            await self.wa.send_buttons(
+                c.wa_phone, f"{got}{warn}\n\nKis payment ka hai?\n{lines}\n\n{caution}",
+                [(self._proof_button(proof, d, amount or d.amount), f"{i}. {d.number or d.who}"[:20])
+                 for i, d in enumerate(pool, 1)] + [no],
+            )
+            return
+        d = hits[0]
+        if amount is None:
+            ask, buttons = "Amount padh nahi paaya. Poora paid mark karun?", [
+                (self._proof_button(proof, d, d.amount), f"✅ Poora ₹{_rupees(d.amount)}"[:20]), no]
+        elif amount < d.amount - ledger.AMOUNT_SLACK:
+            ask, buttons = f"₹{_rupees(amount)} mark karun? Baaki ₹{_rupees(d.amount - amount)} rahega.", [
+                (self._proof_button(proof, d, amount), f"✅ ₹{_rupees(amount)} mark karo"[:20]),
+                (self._proof_button(proof, d, d.amount), f"Poora ₹{_rupees(d.amount)}"[:20]), no]
+        else:
+            extra = (f" (Extra ₹{_rupees(amount - d.amount)} agle stage mein nahi judega.)"
+                     if amount > d.amount + ledger.AMOUNT_SLACK else "")
+            ask, buttons = f"Poora paid mark karun?{extra}", [(self._proof_button(proof, d, d.amount), "✅ Haan, paid"), no]
+        await self.wa.send_buttons(c.wa_phone, f"{got}{warn}\n\n{d.text()}\n\n{ask}\n\n{caution}", buttons)
+
+    async def _on_customer_proof_button(self, db: Session, c: Contractor, action: str, ref: str) -> None:
+        """pv:{id} (template "See proof"), cp:{id}:{m|i}:{due id}:{amount} (mark), cpn:{id} (no)."""
+        pid, _, rest = ref.partition(":")
+        proof = db.get(CustomerProof, int(pid)) if pid.isdigit() else None
+        if proof is None or proof.contractor_id != c.id:
+            await self.wa.send_text(c.wa_phone, "Yeh payment ab active nahi hai.")
+            return
+        if action == "pv":
+            await self._show_customer_proof(db, c, proof)
+            return
+        if proof.status != "open":
+            await self.wa.send_text(c.wa_phone, "✅ Yeh payment pehle hi record ho chuka hai." if proof.status == "recorded"
+                                    else "Isko aapne ❌ kar diya tha.")
+            return
+        if action == "cpn":
+            proof.status = "declined"
+            db.commit()
+            await self.wa.send_text(c.wa_phone, "👍 Theek hai, kuch record nahi kiya. Customer ko kuch nahi bheja.")
+            return
+        kind, rid, amt = (rest.split(":") + ["", "", ""])[:3]
+        try:
+            amount = Decimal(amt)
+        except InvalidOperation:
+            amount = None
+        if kind not in ("i", "m") or amount is None:
+            await self.wa.send_text(c.wa_phone, "Yeh payment ab active nahi hai.")
+            return
+        quote = db.get(Quote, proof.quote_id)
+        r = await self._record(db, c, "invoice" if kind == "i" else "milestone", rid, amount, proof.upi_ref,
+                               payer=ledger.who(quote), receipt_to_customer=True)
+        if r is None:
+            return
+        proof.status = "recorded"
+        db.commit()
+        if not await self._tell_customer_paid(db, c, proof, r):
+            await self.wa.send_text(c.wa_phone, "⚠️ Customer ko confirm message nahi ja paya. Receipt aur baaki amount "
+                                                "khud bata dijiye.")
+
+    async def _tell_customer_paid(self, db: Session, c: Contractor, proof: CustomerProof, r: ledger.Recorded) -> bool:
+        """After the contractor's tap: confirm to the customer what was received and what is still due, with the
+        receipt voucher if one was issued. Free text inside the customer's 24 h window, else payment_received."""
+        phone, token = proof.from_phone, r.parent.public_token
+        still = (f"Baaki: ₹{_rupees(r.remaining)}. Baaki payment yahan kar sakte hain: "
+                 f"{settings.public_base_url.rstrip('/')}/pay/{token}" if r.remaining > 0
+                 else f"{r.label} ka poora payment mil gaya. Dhanyavaad! 🙏")
+        text = f"✅ {c.business_name} ne aapka ₹{_rupees(r.amount)} ka payment confirm kar diya ({r.label}).\n{still}"
+        last = db.scalar(select(func.max(InboundMessage.created_at)).where(InboundMessage.from_phone == phone))
+        try:
+            if last is not None and _now() - _aware(last) < CSW:
+                if r.receipt is not None:
+                    doc = Doc(await receipts.load_pdf(self.storage, db, r.receipt), receipts.pdf_filename(r.receipt))
+                    await self.wa.send_document(phone, doc, caption=f"{text}\n🧾 Receipt {r.receipt.number}")
+                else:
+                    await self.wa.send_text(phone, text)
+            else:
+                await self.wa.send_template(phone, tpl.PAYMENT_RECEIVED, settings.wa_template_lang,
+                                            tpl.payment_received_components(ledger.who(r.parent), c.business_name,
+                                                                            _rupees(r.amount), r.label,
+                                                                            _rupees(r.remaining), token))
+            return True
+        except Exception:
+            log.exception("payment confirmation not sent to customer %s", phone)
+            return False
 
     # ---------- core steps ----------
     async def _reprice_and_readback(self, db: Session, c: Contractor, quote: Quote, extraction: Extraction) -> None:
@@ -1101,38 +1320,44 @@ class Conversation:
         await self._record(db, c, "invoice" if kind == "i" else "milestone", rid, amount, upi_ref or None)
 
     async def _record(self, db: Session, c: Contractor, kind: str, ref: str, amount: Decimal | None = None,
-                      upi_ref: str | None = None) -> None:
+                      upi_ref: str | None = None, payer: str | None = None,
+                      receipt_to_customer: bool = False) -> ledger.Recorded | None:
         """Record a payment the contractor confirmed (the whole due, or `amount` of it), then tell them what's
-        left and send the receipt voucher, if one was issued."""
+        left and send the receipt voucher, if one was issued. Returns the result, or None when nothing was
+        recorded (already recorded / paid, or no longer due); the contractor has been told either way."""
         try:
-            r = ledger.record_payment(db, c, kind, int(ref) if ref.isdigit() else -1, amount, upi_ref=upi_ref)
+            r = ledger.record_payment(db, c, kind, int(ref) if ref.isdigit() else -1, amount, upi_ref=upi_ref,
+                                      payer=payer)
         except ledger.DuplicatePayment:
             await self.wa.send_text(c.wa_phone, "✅ Yeh payment pehle hi record ho chuka hai.")
-            return
+            return None
         except PaymentError as e:
             msg = str(e) if str(e).startswith("Only") else ("Yeh invoice ab active nahi hai." if kind == "invoice"
                                                             else "Yeh stage ab active nahi hai.")
             await self.wa.send_text(c.wa_phone, msg)
-            return
+            return None
         name = r.invoice.number if kind == "invoice" and r.invoice else (r.milestone.name if r.milestone else "")
         if r.already:
             await self.wa.send_text(c.wa_phone, f"{'Invoice ' if kind == 'invoice' else ''}{name} pehle hi paid hai.")
-            return
+            return None
         who = ledger.who(r.parent)
         if r.completed:
             text = f"✅ {who} — {r.label} ₹{_rupees(r.amount)} mila. Paid. Reminder band.{self._next_stage_hint(db, r.milestone)}"
         else:
             text = f"✅ {who} — {r.label}: ₹{_rupees(r.amount)} mila. Baaki ₹{_rupees(r.remaining)}."
+        if receipt_to_customer:
+            text += "\n📤 Customer ko confirm aur baaki amount bhej raha hoon."
         if r.receipt is None:
             await self.wa.send_text(c.wa_phone, text)
-            return
+            return r
+        forward = "customer ko bhi bhej di." if receipt_to_customer else "customer ko forward kar dijiye."
         try:
             doc = Doc(await receipts.load_pdf(self.storage, db, r.receipt), receipts.pdf_filename(r.receipt))
-            await self.wa.send_document(c.wa_phone, doc, caption=f"{text}\n🧾 Receipt {r.receipt.number} — customer ko "
-                                                                 "forward kar dijiye.")
+            await self.wa.send_document(c.wa_phone, doc, caption=f"{text}\n🧾 Receipt {r.receipt.number} — {forward}")
         except Exception:  # the payment is recorded; the receipt is also on the dashboard and the pay page
             log.exception("receipt %s not sent", r.receipt.id)
             await self.wa.send_text(c.wa_phone, f"{text}\n🧾 Receipt {r.receipt.number} bana hai (dashboard par).")
+        return r
 
     def _next_stage_hint(self, db: Session, ms: Milestone | None) -> str:
         if ms is None:

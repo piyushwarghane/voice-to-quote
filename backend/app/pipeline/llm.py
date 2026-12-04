@@ -10,7 +10,8 @@ from typing import Protocol
 import anthropic
 
 from app.config import settings
-from app.pipeline.schemas import AliasSuggestions, BillReplyDecision, Extraction, PaperBill, PaymentProof, ReplyDecision
+from app.pipeline.schemas import (AliasSuggestions, BillReplyDecision, Extraction, PaperBill, PaymentProof, ReplyDecision,
+                                  SentPayment)
 
 log = logging.getLogger(__name__)
 
@@ -106,6 +107,16 @@ a UPI app (PhonePe, Google Pay, Paytm, BHIM, a bank app) or a bank SMS. Report w
   value that isn't visible; use null.
 """
 
+SENT_PAYMENT_SYSTEM = """A customer of an Indian contractor sent this to show that they paid the contractor:
+usually a UPI app receipt (PhonePe, Google Pay, Paytm, BHIM, a bank app) or a photo of a bank SMS. Report what it shows.
+
+- is_successful_payment: true only if it confirms a completed payment made by the phone owner ("Paid to",
+  "Sent to", "Debited", "Payment successful", "Transaction successful"). A failed, pending or cancelled payment,
+  or anything that is not a payment confirmation (a site photo, a drawing, a chat, a quotation): false.
+- Copy the amount, the payee's name and UPI ID, the UPI reference / UTR / transaction ID and the note exactly as
+  shown. Never guess a value that isn't visible; use null.
+"""
+
 ALIAS_SYSTEM = """You help match an Indian contractor's spoken site notes to their rate card. For each rate-card
 item, list the other names that contractors, site workers and customers in India (mostly Maharashtra) actually
 say for it, so a voice note saying "almari" or "kapat" can be matched to "Hinged wardrobe".
@@ -141,6 +152,10 @@ class LLM(Protocol):
 
     async def read_payment(self, images: list[tuple[bytes, str]]) -> PaymentProof:
         """A UPI payment screenshot: (bytes, mime) pairs."""
+        ...
+
+    async def read_sent_payment(self, images: list[tuple[bytes, str]]) -> SentPayment:
+        """A payment screenshot or PDF receipt sent by the customer (the payer): (bytes, mime) pairs."""
         ...
 
     async def suggest_aliases(self, items: list[dict]) -> AliasSuggestions:
@@ -260,6 +275,14 @@ class ClaudeLLM:
         content.append({"type": "text", "text": "The contractor says this shows a customer's payment."})
         return await self._parse(
             model=settings.anthropic_reply_model, system=PAYMENT_SYSTEM, content=content, fmt=PaymentProof,
+            effort="low",
+        )
+
+    async def read_sent_payment(self, images: list[tuple[bytes, str]]) -> SentPayment:
+        content: list[dict] = [_image_block(data, mime) for data, mime in images]
+        content.append({"type": "text", "text": "The customer sent this to the contractor's WhatsApp."})
+        return await self._parse(
+            model=settings.anthropic_reply_model, system=SENT_PAYMENT_SYSTEM, content=content, fmt=SentPayment,
             effort="low",
         )
 

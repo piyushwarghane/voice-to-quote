@@ -49,6 +49,11 @@ class FakeWA:
         self.captions.append(caption)
         self._rec(to, "document", doc)
 
+    async def send_image(self, to, doc, caption=""):
+        assert isinstance(doc, Doc)
+        self.captions.append(caption)
+        self._rec(to, "image", doc)
+
     async def upload_media(self, doc):
         assert isinstance(doc, Doc) and doc.data.startswith(b"%PDF")
         return "media-1"
@@ -79,6 +84,8 @@ class FakeLLM:
         self.replies = replies or []
         self.extract_calls = []
         self.payment = None  # PaymentProof to return from read_payment, or an Exception to raise
+        self.sent_payment = None  # SentPayment to return from read_sent_payment (a customer's proof)
+        self.sent_payment_calls = []
         self.payment_calls = []
 
     async def read_payment(self, images):
@@ -86,6 +93,12 @@ class FakeLLM:
         if isinstance(self.payment, Exception):
             raise self.payment
         return self.payment
+
+    async def read_sent_payment(self, images):
+        self.sent_payment_calls.append(images)
+        if isinstance(self.sent_payment, Exception):
+            raise self.sent_payment
+        return self.sent_payment
 
     async def extract(self, transcript, images, rate_card_names):
         self.extract_calls.append((transcript, images))

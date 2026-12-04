@@ -22,8 +22,11 @@ QUOTE_REMINDER = "quote_reminder"  # to the customer: day-2 / day-5 nudge on an 
 PAYMENT_REMINDER = "payment_reminder"  # to the customer: +3 / +7 days on an unpaid invoice
 INVOICE_SENT = "invoice_sent"  # to the customer: invoice PDF + pay link (paper bill or payment milestone)
 LOGIN_OTP = "login_otp"  # to the contractor: dashboard login code, when their 24 h window is closed
+PAYMENT_PROOF = "payment_proof"  # to the contractor: a customer sent payment proof; "See proof" opens the chat
+PAYMENT_RECEIVED = "payment_received"  # to the customer: the contractor confirmed their payment; what's left
 
 ACCEPT, ASK = "accept", "ask"  # quick-reply payload prefixes: "accept:{public_token}"
+SEE_PROOF = "pv"  # payment_proof quick-reply payload: "pv:{customer_proof_id}"
 
 
 def _pay_url_example() -> str:
@@ -109,6 +112,28 @@ def definitions(sample_pdf_handle: str) -> list[dict]:
             ],
         },
         {
+            "name": PAYMENT_PROOF, "language": lang, "category": "UTILITY",
+            "components": [
+                {"type": "BODY",
+                 "text": "Your customer {{1}} has sent proof of a payment of ₹{{2}} for {{3}}. "
+                         "Please check your bank account, then tap See proof to view it and mark it received.",
+                 "example": {"body_text": [["Mr. Patil", "10,000", "quotation Q/26-27/0001"]]}},
+                {"type": "BUTTONS", "buttons": [{"type": "QUICK_REPLY", "text": "See proof"}]},
+            ],
+        },
+        {
+            "name": PAYMENT_RECEIVED, "language": lang, "category": "UTILITY",
+            "components": [
+                {"type": "BODY",
+                 "text": "Hello {{1}}, {{2}} has confirmed your payment of ₹{{3}} for {{4}}. "
+                         "Amount still due: ₹{{5}}. Tap below for the receipt and payment details.",
+                 "example": {"body_text": [["Mr. Patil", "Sharma Interiors", "10,000", "quotation Q/26-27/0001",
+                                            "40,000"]]}},
+                {"type": "BUTTONS", "buttons": [{"type": "URL", "text": "View details", "url": pay + "{{1}}",
+                                                 "example": [pay + "k3J9xQ2mN8pL"]}]},
+            ],
+        },
+        {
             # AUTHENTICATION templates have Meta's fixed wording ("<code> is your verification code.");
             # only these options are ours. The copy-code button carries the code too.
             "name": LOGIN_OTP, "language": lang, "category": "AUTHENTICATION",
@@ -183,6 +208,23 @@ def payment_reminder_components(customer: str, amount: str, business: str, what:
     """`what` fills "a payment of ₹X is due to Y for {{4}}", e.g. "invoice INV/26-27/0003"."""
     return [
         {"type": "body", "parameters": [param(customer), param(amount), param(business), param(what)]},
+        {"type": "button", "sub_type": "url", "index": "0", "parameters": [{"type": "text", "text": token}]},
+    ]
+
+
+def payment_proof_components(customer: str, amount: str, what: str, proof_id: int) -> list[dict]:
+    """`what` fills "a payment of ₹X for {{3}}", e.g. "quotation Q/26-27/0001"."""
+    return [
+        {"type": "body", "parameters": [param(customer), param(amount), param(what)]},
+        {"type": "button", "sub_type": "quick_reply", "index": "0",
+         "parameters": [{"type": "payload", "payload": f"{SEE_PROOF}:{proof_id}"}]},
+    ]
+
+
+def payment_received_components(customer: str, business: str, amount: str, what: str, still_due: str,
+                                token: str) -> list[dict]:
+    return [
+        {"type": "body", "parameters": [param(customer), param(business), param(amount), param(what), param(still_due)]},
         {"type": "button", "sub_type": "url", "index": "0", "parameters": [{"type": "text", "text": token}]},
     ]
 
