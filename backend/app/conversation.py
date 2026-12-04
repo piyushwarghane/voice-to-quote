@@ -54,7 +54,7 @@ from app.config import settings
 from app.db import SessionLocal
 from app.jobs import PAYMENT_REMINDER as PAYMENT_REMINDER_JOB
 from app.jobs import QUOTE_NUDGE, WA_INBOUND, enqueue
-from app import ledger, lifecycle, receipts
+from app import ledger, lifecycle, receipts, signup
 from app.payments.upi_sms import amount_of, parse_upi_sms
 from app.ledger import INVOICE_SENT_STATES, Due, PaymentError, milestones_of  # noqa: F401  (re-exported)
 from app.models import (Contractor, InboundMessage, Job, Milestone, OutboundMessage, PendingMedia, Quote,
@@ -210,10 +210,14 @@ class Conversation:
                     return
                 contractor = db.scalar(select(Contractor).where(Contractor.wa_phone == msg.from_phone))
                 if contractor is None:
+                    # A customer we sent a quote to is relayed to their contractor; anyone else may register.
                     if not await self._on_customer_message(db, msg):
-                        await self.wa.send_text(
-                            msg.from_phone, "Namaste! Yeh number abhi registered nahi hai. Signup ke liye humse sampark karein."
-                        )
+                        new = await signup.handle(self.wa, db, msg.from_phone, msg.kind, msg.text, msg.button_id)
+                        if new is not None:
+                            await self.wa.send_text(new.wa_phone, greeting_hint(new))
+                    return
+                if msg.kind == "button" and (msg.button_id or "").startswith(signup.PREFIX + ":"):
+                    await self.wa.send_text(contractor.wa_phone, "✅ Aap pehle se registered hain.")
                     return
                 contractor.last_inbound_at = _now()
                 db.commit()

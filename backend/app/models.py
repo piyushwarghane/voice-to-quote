@@ -241,6 +241,20 @@ class Job(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
+class Signup(Base):
+    """A contractor registering over WhatsApp (app/signup.py): the current question and the answers so far.
+    Deleted once the Contractor row is created or the person cancels."""
+
+    __tablename__ = "signups"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    wa_phone: Mapped[str] = mapped_column(String(20), unique=True, index=True)
+    step: Mapped[str] = mapped_column(String(20))
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
 class LoginCode(Base):
     """One-time code sent on WhatsApp to log in to the dashboard. Only a hash is stored."""
 

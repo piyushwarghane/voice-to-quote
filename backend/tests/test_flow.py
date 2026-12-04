@@ -195,9 +195,11 @@ async def test_greeting_with_a_draft_open_goes_to_the_draft(contractor):
 
 
 async def test_unregistered_number():
+    """An unknown number is offered registration (tests/test_signup.py has the whole flow)."""
     wa, convo = make(FakeLLM(window_extraction()))
     await convo.handle(Inbound("m1", "910000000000", "text", text="hi"))
-    assert "registered" in wa.sent[-1][1]
+    kind, (body, buttons) = wa.sent[-1]
+    assert kind == "buttons" and "register" in body and [b for b, _ in buttons] == ["su:yes", "su:no"]
 
 
 # ---------- Phase 2: sending to the customer ----------

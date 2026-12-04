@@ -1,0 +1,36 @@
+name,aliases,category,uom,rate,hsn_sac,gst_rate
+Modular kitchen base unit (BWP ply + laminate),kitchen base|base cabinet|kitchen trolley|niche ka kitchen,kitchen,rft,4500,9954,18
+Modular kitchen wall unit (BWP ply + laminate),kitchen upper|wall cabinet|upar ka kitchen,kitchen,rft,3500,9954,18
+Kitchen loft,kitchen loft|loft,kitchen,rft,1800,9954,18
+Granite countertop,granite|kitchen platform|otta,kitchen,rft,1200,9954,18
+Quartz countertop,quartz|quartz platform,kitchen,rft,2800,9954,18
+Sliding wardrobe (laminate),sliding wardrobe|sliding almari|sliding cupboard,bedroom,sqft,1600,9954,18
+Hinged wardrobe (laminate),wardrobe|almari|cupboard|kapat,bedroom,sqft,1400,9954,18
+Wardrobe loft,wardrobe loft|almari loft|upar ka loft,bedroom,sqft,900,9954,18
+Queen bed with hydraulic storage,bed|queen bed|palang|double bed,bedroom,nos,38000,9954,18
+TV unit,tv unit|tv cabinet|tv wall,living,sqft,1500,9954,18
+Shoe rack,shoe rack|joote ka rack|chappal stand,living,sqft,1300,9954,18
+Crockery unit,crockery|crockery unit|showcase,living,sqft,1700,9954,18
+Pooja unit,pooja|mandir|devghar|temple,living,sqft,2200,9954,18
+Study table,study table|desk|padhai ka table,bedroom,rft,3000,9954,18
+Gypsum false ceiling (plain),false ceiling|gypsum ceiling|pop|ceiling,ceiling,sqft,95,9954,18
+Gypsum false ceiling with cove light profile,cove ceiling|designer ceiling|profile ceiling,ceiling,sqft,130,9954,18
+Wall panelling (laminate on ply),wall panel|panelling|paneling,walls,sqft,450,9954,18
+Wallpaper (supply and fix),wallpaper|wall paper,walls,sqft,120,9954,18
+Interior painting (putty + primer + premium emulsion),painting|paint|rang|colour|putty,walls,sqft,38,9954,18
+Repainting (premium emulsion two coats),repaint|repainting|dobara rang,walls,sqft,24,9954,18
+Texture paint,texture|texture paint,walls,sqft,85,9954,18
+Vitrified tile flooring 2x4 (supply and fix),tiles|flooring|vitrified|farshi,flooring,sqft,160,9954,18
+Wooden laminate flooring,wooden flooring|laminate flooring,flooring,sqft,180,9954,18
+Bathroom wall tiling (supply and fix),bathroom tiles|dado|wall tiles,flooring,sqft,130,9954,18
+Electrical point (new wiring),point|light point|switch point|wiring point|fan point,electrical,point,650,9954,18
+Light fixture installation,light fitting|fixture|jhoomar|chandelier,electrical,nos,350,9954,18
+LED profile light,profile light|strip light|led strip,electrical,rft,450,9954,18
+Toughened glass partition (10 mm),glass partition|partition|shower partition,glass,sqft,650,9954,18
+Mirror (5 mm with frame),mirror|aaina|sheesha,glass,sqft,350,9954,18
+Flush door with frame and laminate,door|darwaza|main door,doors,nos,18000,9954,18
+Aluminium sliding window,khidki|sliding window|aluminium window|window,windows,sqft,450,9954,18
+Mosquito net (sliding),mosquito net|jaali|machhar jaali,windows,sqft,180,9954,18
+Curtain track (with installation),curtain track|curtain rod|parda,soft furnishing,rft,250,9954,18
+Site cleaning,cleaning|safai|deep cleaning,labour,lumpsum,3000,9954,18
+Debris removal,debris|malba|kachra uthana,labour,lumpsum,2500,9954,18
