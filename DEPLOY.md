@@ -41,6 +41,7 @@ Files: `docker-compose.prod.yml`, `deploy/Caddyfile`, `deploy/backup.sh`, `.env.
 | Date | Commit | What | How |
 |---|---|---|---|
 | 2026-12-04 | `ebb3f08` | "Hi" / small talk with no draft open gets a how-to hint, not a new draft | rebuilt `app` |
+| 2026-12-04 | `4c78d03` | Quote rejected / expired states (migration `0005` ran on startup) | rebuilt `app`, `dashboard` |
 | 2026-12-04 | `5eec6c2` | Favicon, app icons, web manifest on both sites | rebuilt `app` + `dashboard` |
 | 2026-12-04 | `dab0315` | Compose forces `DATA_DIR=/data` (uploads on the backed-up volume) | restarted `app` |
 | 2026-12-04 | `7e506c4` | Redesign of the dashboard and public pages (`DESIGN.md`) | full `up -d --build` |
