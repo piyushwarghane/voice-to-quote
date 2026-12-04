@@ -55,7 +55,27 @@ A WhatsApp-only quoting product for small Indian contractors (interiors, modular
 - Not verified against a real S3/R2 bucket.
 - Langfuse deferred: the `llm_call` log lines cover cost per quote for now.
 - Not built from the plan's 3c: a refund voucher for cancelled jobs. Razorpay webhooks were dropped: payments stay UPI-only.
-- Next: unblock Meta (payment method, business verification, display name, `login_otp`) → finish the end-to-end test on WhatsApp (quote → send to a second phone → Accept → pay page → "paisa aa gaya" → dashboard login) → Indian number → the Pune pilot, then Phase 6 (Tally export, multi-user).
+- **Refund voucher (GST Rule 51), designed 2026-12-04, not built; the owner deferred it.** Design:
+  - A new "job cancelled" action for *accepted* quotes (today only sent/viewed/expired can be rejected): WhatsApp "Patil ka kaam cancel ho gaya, advance wapas kar diya" → pick the quote → refund amount, or the same from the dashboard's quote page.
+  - The contractor returns the money by UPI themselves; we only record it (optional UPI ref).
+  - A refund voucher `RF/{FY}/0001` cites the receipt vouchers it refunds and splits the refund into taxable value + GST the same way. The PDF goes to the contractor to forward.
+  - The quote becomes cancelled with its later stages; reminders, dues and stage invoices stop. The pay page says the job was cancelled and links the voucher.
+  - Only for advances with no invoice yet (after an invoice it's a credit note under s.34, not built).
+  - Open questions for the owner: allow partial refunds? (A kept amount is probably consideration needing a tax invoice: **[CA]**.) A plain refund receipt for unregistered contractors?
+- **"Kaccha" (no-GST, off-the-books) bills, discussed 2026-12-04:** the owner asked for a with-GST / without-GST choice per job or payment. **Declined:** a registered contractor owes GST on every taxable job, so this would be tax evasion built into the product (and a risk for Meta verification and the contractors' own records). Legal alternatives were offered and deferred ("later"):
+  - unregistered contractors already get plain no-GST bills (`gst_scheme=unregistered`);
+  - a "rough estimate" message (rate-card prices, no GST breakdown, marked not-a-bill) before the real quote;
+  - a "cash" label on recorded payments ("Patil ne 10000 cash diya");
+  - the composition scheme for registered contractors (**[CA]**: works-contractor eligibility).
+- Offered and not started: a step-by-step end-to-end test checklist (what to send, what to expect) for when Meta unblocks, and a one-page Hinglish how-to for pilot contractors.
+- Next: unblock Meta (payment method + INR billing before 2026-12-31, business verification, display name, `login_otp`, confirm a permanent System User token).
+  - Then the end-to-end test on WhatsApp. Main loop: quote → send to a second phone → Accept → pay page → dashboard login.
+  - The 2026-12-04 features, none of which has reached a real phone yet:
+    - a part advance by UPI → forward the SMS → "✅ ₹X mark karo" → receipt; then the rest → second receipt; the same SMS again → "pehle hi record";
+    - a PhonePe/GPay screenshot (the first live run of `read_payment`);
+    - "Patil ne mana kar diya", "Not interested?" on the pay page, a late Accept → Renew, and the "Hi" hint.
+  - Then: Indian number → CA review → the Pune pilot.
+  - Build backlog (none of it blocks the pilot): refund voucher, rough estimate / cash label, Tally export, multi-user, R2 check, Langfuse.
 
 ## Commands (run from `backend/`)
 - Tests: `.venv/Scripts/python -m pytest -q` (no network; fakes for WhatsApp, LLM and STT; `moto` for S3)

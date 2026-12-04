@@ -50,6 +50,13 @@ Files: `docker-compose.prod.yml`, `deploy/Caddyfile`, `deploy/backup.sh`, `.env.
 | 2026-12-04 | `7e506c4` | Redesign of the dashboard and public pages (`DESIGN.md`) | full `up -d --build` |
 | 2026-12-03 | `6b8f628` | Public home page, privacy page, first deploy | steps 1–9 |
 
+**Production state (2026-12-04, after `c569ec5`):**
+- DB at Alembic migration `0007`: `0005` quote rejected/expired columns, `0006` `receipt_vouchers`, `0007` `payments` (vouchers now one per payment).
+- The `payments` and `receipt_vouchers` tables are empty: no real payment has been recorded yet.
+- Every 2026-12-04 deploy was checked: app healthy, no errors in the log, `/health` ok, dashboard `/login` 200.
+- Payments are UPI-only by the owner's decision (no Razorpay), so there are no payment-gateway secrets or webhooks to configure.
+- A routine deploy is `git pull` then `docker compose -f docker-compose.prod.yml up -d --build app` (plus `dashboard` when `dashboard/` changed). New migrations run when the app starts; check for `Running upgrade` in `docker compose -f docker-compose.prod.yml logs --since 5m app`.
+
 Leftover from the first test: quote 1 (customer "Patil") is `awaiting_confirm`; send "cancel" when sending works.
 
 ---
