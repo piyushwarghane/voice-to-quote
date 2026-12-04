@@ -28,16 +28,14 @@ Files: `docker-compose.prod.yml`, `deploy/Caddyfile`, `deploy/backup.sh`, `.env.
 **WhatsApp number:** +1 555-898-1806, display name "Mannchaha". A Meta-provided number in LIVE mode
 (TIER_250), not the sandbox test number. Move to an Indian number before the pilot.
 
-**Meta account status (re-checked 2026-12-04)**, from `GET https://graph.facebook.com/<ver>/<WA_PHONE_NUMBER_ID>?fields=health_status`:
-- [x] WABA payment method (141006): card added; WABA now `AVAILABLE`.
-- [ ] Business error 141010, not verified → Business Settings → Security Center → Start verification
-      (Udyam certificate in progress; the legal name on it must match the Meta business name).
-- [~] Display name "Mannchaha": `AVAILABLE_WITHOUT_REVIEW`; number health `LIMITED` until it is approved (TIER_250).
-- [x] 7 UTILITY templates `APPROVED`.
-- [ ] `login_otp`: Meta refuses to create it (code 10 / 2388185) until the business is verified. Then:
-      `backend/.venv/Scripts/python -m scripts.create_templates --only login_otp` (from `backend/`).
-- [x] Domain `mannchaha.com` verified in Business Settings → Domains (meta tag on `/`, 2026-12-04).
-- [ ] Outbound still fails: a "Hi" on 2026-12-04 got `131037` (display name approval). WhatsApp Manager shows "Account restricted. Before you can begin messaging, you will need to verify your business", and "Add phone number" is disabled. Business verification is the one remaining blocker.
+**Meta account status (2026-12-04): unblocked.** From `GET https://graph.facebook.com/<ver>/<WA_PHONE_NUMBER_ID>?fields=health_status,name_status`:
+- [x] WABA payment method added; WABA `AVAILABLE`, `account_review_status` `APPROVED`.
+- [x] Business verification passed (Udyam certificate, sole proprietorship "MANNCHAHA").
+- [x] Display name "Mannchaha" `APPROVED`; number `AVAILABLE`.
+- [x] Domain `mannchaha.com` verified (meta tag on `/`).
+- [x] All 8 templates `APPROVED` (`login_otp` created after verification with `create_templates --only login_otp`).
+- [x] Real outbound delivery confirmed 2026-12-04 15:30 UTC: replies to "Hi" and "Cancel" were `sent` and `read` on the owner's phone; leftover quote 1 is `cancelled`.
+- [ ] Indian phone number before the pilot.
 
 **Deploy log** (newest first):
 | Date | Commit | What | How |
