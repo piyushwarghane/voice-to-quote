@@ -42,6 +42,7 @@ Files: `docker-compose.prod.yml`, `deploy/Caddyfile`, `deploy/backup.sh`, `.env.
 |---|---|---|---|
 | 2026-12-04 | `f3f9809` | Meta domain-verification meta tag on the home page; `create_templates --only` | rebuilt `app`; mannchaha.com then **Verified** in Business Settings → Domains |
 | 2026-12-04 | `8d79df5` | WhatsApp contractor signup (migration 0008 `signups`); prod DB wiped first (backup `db-20261204-1702.sql.gz`) | rebuilt `app`; health ok, alembic at 0008 |
+| 2026-12-05 | `37cf6c0` | Rate-card Hinglish/Marathi aliases + learning (migration 0009 `rate_items.auto_aliases`, `rate_aliases` job) | rebuilt `app` + `dashboard`; alembic 0009; `scripts.backfill_aliases` filled contractor 2's 33 rows (Haiku, 6.6 s) |
 | 2026-12-04 | `f4809ff` | Part payments: payment rows, remaining amounts, one receipt per payment (migration `0007` ran on startup) | rebuilt `app`, `dashboard` |
 | 2026-12-04 | `5d0f212` | UPI-only payments: forwarded bank SMS / UPI screenshot matched to dues, tap to mark paid | rebuilt `app` |
 | 2026-12-04 | `7539aa9` | GST receipt vouchers for advances (migration `0006` ran on startup) | rebuilt `app`, `dashboard` |
