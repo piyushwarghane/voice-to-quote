@@ -79,7 +79,7 @@ How a case is checked: prod log, DB rows, PDFs. Time-based jobs are pulled forwa
 | A31 | Accept → C gets "accepted"; quote `accepted`; milestones frozen; nudges stop. | ✅ Pass (2026-12-05) | Owner got "customer has accepted" |
 | A32 | Accept tapped twice → idempotent. |  |  |
 | A33 | Another number tapping a forwarded template's button → rejected (only the sent-to number may act). |  |  |
-| A34 | Pay via UPI → `/pay/{token}`: amount = milestone 1 (₹18,400), payee VPA/name, QR, upi:// button opens GPay/PhonePe (stop before paying), light/dark mode. | ❌ Fail → fixed locally | QR cropped: segno SVG had fixed width/height and no viewBox, CSS shrank it to 200 px so only the top-left corner showed (unscannable). Fix: `omitsize=True`. Also ₹2,29,200 is above the usual ₹1 lakh UPI limit per payment |
+| A34 | Pay via UPI → `/pay/{token}`: amount = milestone 1 (₹18,400), payee VPA/name, QR, upi:// button opens GPay/PhonePe (stop before paying), light/dark mode. | 🟡 Retest | Fixed in 296d90a. Then PhonePe declined the "Open UPI app" link to a personal UPI ID ("declined for security reasons"); the page now leads with the QR + Download QR + Copy UPI ID. QR cropped: segno SVG had fixed width/height and no viewBox, CSS shrank it to 200 px so only the top-left corner showed (unscannable). Fix: `omitsize=True`. Also ₹2,29,200 is above the usual ₹1 lakh UPI limit per payment |
 | A35 | Pay page "Download quotation" `/q/{token}.pdf` works; wrong token → 404. |  |  |
 | A36 | "Not interested?" on the pay page with a reason → quote `rejected`, C told, K not messaged again. |  |  |
 | A37 | K sends free text later (outside any button) → routed to C. |  |  |

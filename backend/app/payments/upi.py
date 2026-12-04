@@ -4,6 +4,7 @@ WhatsApp URL buttons can't open `upi://`, so the template button points at our h
 page, which shows an "open UPI app" link and a QR (whatsapp-cloud-api skill).
 """
 
+import io
 import re
 from decimal import ROUND_HALF_UP, Decimal
 from urllib.parse import quote
@@ -40,6 +41,13 @@ def upi_uri(vpa: str, payee_name: str, amount: Decimal | None, note: str) -> str
         params["am"] = f"{amount.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)}"
     params |= {"cu": "INR", "tn": note[:50]}
     return "upi://pay?" + "&".join(f"{k}={quote(v, safe='@.-_')}" for k, v in params.items())
+
+
+def qr_png(data: str) -> bytes:
+    """The same QR as a PNG (segno writes PNG itself), for customers who save it and scan it from the gallery."""
+    buf = io.BytesIO()
+    segno.make(data, error="m").save(buf, kind="png", scale=12, border=4)
+    return buf.getvalue()
 
 
 def qr_svg(data: str) -> str:

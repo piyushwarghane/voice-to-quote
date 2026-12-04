@@ -420,6 +420,11 @@ async def test_pay_page_and_pdf_link(contractor):
         assert r.status_code == 200
         assert "upi://pay?pa=test@upi" in r.text and "am=12347.00" in r.text and "<svg" in r.text
         assert '<svg viewBox="0 0 ' in r.text  # scales to the CSS size; a fixed width/height gets cropped
+        assert f'href="/pay/{token}/qr.png"' in r.text and "Download QR" in r.text and 'data-v="test@upi"' in r.text
+        png = client.get(f"/pay/{token}/qr.png")
+        assert png.status_code == 200 and png.headers["content-type"] == "image/png"
+        assert png.content[1:4] == b"PNG"
+        assert client.get("/pay/nope/qr.png").status_code == 404
         r = client.get(f"/q/{token}.pdf")
         assert r.status_code == 200 and r.content.startswith(b"%PDF")
         assert client.get("/pay/nope").status_code == 404

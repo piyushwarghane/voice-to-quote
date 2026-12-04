@@ -124,7 +124,10 @@ function SettingsForm({ initial, onSaved }: { initial: Profile; onSaved: (p: Pro
             <CardDescription>Customers pay to your own UPI ID from the link in their WhatsApp message. No fees.</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-5">
-            <Field label="UPI ID" hint="e.g. 9876543210@ybl or yourname@okhdfcbank">
+            <Field
+              label="UPI ID"
+              hint="e.g. 9876543210@ybl or yourname@okhdfcbank. A business UPI ID (PhonePe Business, Google Pay for Business, Paytm for Business, BharatPe: all free) works best. Some apps block link payments to a personal UPI ID, so those customers have to scan the QR instead."
+            >
               <Input value={f.upi_vpa ?? ""} onChange={(e) => set("upi_vpa", e.target.value.trim())} placeholder="name@bank" className="max-w-sm" />
             </Field>
 

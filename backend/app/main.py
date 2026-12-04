@@ -30,7 +30,7 @@ from app.metrics import pilot_metrics
 from app.models import Contractor, InboundMessage, Milestone, Quote, RateItem, ReceiptVoucher
 from app.observability import init_observability
 from app.pdf.render import pdf_filename
-from app.payments.upi import UPI_LIMIT, over_upi_limit, qr_svg, upi_uri, valid_vpa
+from app.payments.upi import UPI_LIMIT, over_upi_limit, qr_png, qr_svg, upi_uri, valid_vpa
 from app.pipeline.words import inr
 from app.ratecard import RateCardError, parse_rate_card_csv
 from app.storage import get_storage
@@ -217,6 +217,11 @@ background:linear-gradient(180deg,rgba(30,215,96,.25),transparent)}
 .amt{font-size:48px;font-weight:900;letter-spacing:-.03em;margin:18px 0 2px;font-variant-numeric:tabular-nums}
 .paid{font-size:20px;font-weight:800;color:var(--ink);margin:20px 0 6px}
 .pay a.btn{display:flex;width:100%;margin:22px 0 14px;padding:16px;font-size:15px}
+.pay a.btn.line{margin:12px 0 6px;padding:13px}
+.step{font-size:14px;margin:20px 0 14px}
+.vpa{margin:6px 0 4px}
+.copy{font:inherit;font-size:13px;font-weight:700;padding:4px 12px;border-radius:999px;border:1px solid var(--muted);background:transparent;color:var(--fg);cursor:pointer}
+.small{font-size:12px}
 .qr{display:inline-block;background:#fff;border-radius:12px;padding:10px;line-height:0}
 .qr svg{width:200px;height:200px}
 code{background:var(--surface-2);padding:2px 8px;border-radius:999px;font-size:13px}
@@ -284,14 +289,24 @@ def pay_page(token: str):
         elif valid_vpa(c.upi_vpa):
             pay_note = _receipt_links(db, q)  # part payments already received
             big = over_upi_limit(amount)  # a fixed amount above the UPI limit is refused by the apps
-            uri = upi_uri(c.upi_vpa, c.business_name, None if big else amount,
-                          f"{'Invoice' if invoice else 'Quote'} {q.number}")
+            uri = _pay_uri(q, c, amount)
             split = (f'<p class="limit">₹{inr(amount).removesuffix(".00")} is more than the ₹{inr(UPI_LIMIT).removesuffix(".00")} UPI limit for one '
                      f'payment. Please pay in parts (for example {_parts(amount)}): type each amount in your UPI app. '
                      f'Every part is counted towards this {noun.lower()}.</p>') if big else ""
-            pay = (split + f'<a class="btn green" href="{html.escape(uri)}">Pay with any UPI app</a>'
+            # Many UPI apps decline a payment opened from a web link to a personal UPI ID ("declined for security
+            # reasons"), so the QR leads: scan it from another phone, or save it and scan it from the gallery.
+            vpa = html.escape(c.upi_vpa)
+            pay = (split + '<p class="step">Scan this QR from another phone, or download it and open it in your '
+                   'UPI app: <b>Scan → Gallery</b>.</p>'
                    f'<div class="qr">{qr_svg(uri)}</div>'
-                   f'<p class="muted">Or scan with any UPI app. UPI ID: <code>{html.escape(c.upi_vpa)}</code></p>'
+                   f'<a class="btn green" href="/pay/{html.escape(token)}/qr.png" download="UPI-QR-{html.escape(q.number or "").replace("/", "-")}.png">'
+                   'Download QR</a>'
+                   '<p class="muted">Or pay to this UPI ID in any app:</p>'
+                   f'<p class="vpa"><code>{vpa}</code> <button type="button" class="copy" data-v="{vpa}" '
+                   'onclick="navigator.clipboard.writeText(this.dataset.v).then(()=>{this.textContent=\'Copied ✓\'})">'
+                   'Copy</button></p>'
+                   f'<a class="btn line" href="{html.escape(uri)}">Open UPI app</a>'
+                   '<p class="muted small">Some apps block this button for personal UPI IDs. If yours does, use the QR.</p>'
                    + pay_note)
         else:
             pay = f'<p class="muted">Please contact {html.escape(c.business_name)} at +{c.wa_phone} for payment details.</p>'
@@ -302,6 +317,24 @@ def pay_page(token: str):
             label=html.escape(label), pay=pay, pdf=f"/q/{html.escape(token)}.pdf",
         )
         return document(title=f"Pay {c.business_name}", body=body, extra_css=PAY_CSS)
+
+
+@app.get("/pay/{token}/qr.png")
+def pay_qr_png(token: str):
+    """The pay page's QR as a picture to save and scan from the gallery (same link and amount rule as the page)."""
+    with SessionLocal() as db:
+        q, c = _quote_by_token(db, token)
+        amount, _, paid = amount_due(db, q, c)
+        if paid or q.status in ("rejected", "expired") or not valid_vpa(c.upi_vpa):
+            raise HTTPException(404, "not found")
+        uri = _pay_uri(q, c, amount)
+    return Response(qr_png(uri), media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+def _pay_uri(q: Quote, c: Contractor, amount: Decimal) -> str:
+    """UPI link for the amount due; above the UPI limit without an amount (paid in parts)."""
+    return upi_uri(c.upi_vpa, c.business_name, None if over_upi_limit(amount) else amount,
+                   f"{'Invoice' if q.kind == 'invoice' else 'Quote'} {q.number}")
 
 
 def _parts(amount: Decimal) -> str:

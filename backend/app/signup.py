@@ -44,6 +44,9 @@ QUESTIONS = {
     "gst": "4/5 🧾 Aapka *GST registration*?",
     "gstin": "🧾 Apna *GSTIN* bhejiye (15 characters).\n_Jaise: 27ABCDE1234F1Z5_",
     "upi": ("5/5 💳 Aapka *UPI ID*? Customer isi pe payment karega.\n_Jaise: sharma@okaxis_\n"
+            "💡 *Business UPI ID* sabse achha chalta hai (PhonePe Business, Google Pay for Business, Paytm for "
+            "Business, BharatPe: free). Personal UPI ID pe kuch apps link se payment rok dete hain; tab customer "
+            "QR scan karke dega.\n"
             "(Abhi nahi hai toh *skip* likhiye.)"),
 }
 
