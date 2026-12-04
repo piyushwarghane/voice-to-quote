@@ -40,18 +40,18 @@ Files: `docker-compose.prod.yml`, `deploy/Caddyfile`, `deploy/backup.sh`, `.env.
 **Deploy log** (newest first):
 | Date | Commit | What | How |
 |---|---|---|---|
-| 2026-12-04 | `fbf7174` | Meta domain-verification meta tag on the home page; `create_templates --only` | rebuilt `app`; mannchaha.com then **Verified** in Business Settings → Domains |
-| 2026-12-04 | `c569ec5` | Part payments: payment rows, remaining amounts, one receipt per payment (migration `0007` ran on startup) | rebuilt `app`, `dashboard` |
-| 2026-12-04 | `df12a20` | UPI-only payments: forwarded bank SMS / UPI screenshot matched to dues, tap to mark paid | rebuilt `app` |
-| 2026-12-04 | `26aead9` | GST receipt vouchers for advances (migration `0006` ran on startup) | rebuilt `app`, `dashboard` |
-| 2026-12-04 | `4c78d03` | Quote rejected / expired states (migration `0005` ran on startup) | rebuilt `app`, `dashboard` |
-| 2026-12-04 | `ebb3f08` | "Hi" / small talk with no draft open gets a how-to hint, not a new draft | rebuilt `app` |
-| 2026-12-04 | `5eec6c2` | Favicon, app icons, web manifest on both sites | rebuilt `app` + `dashboard` |
-| 2026-12-04 | `dab0315` | Compose forces `DATA_DIR=/data` (uploads on the backed-up volume) | restarted `app` |
-| 2026-12-04 | `7e506c4` | Redesign of the dashboard and public pages (`DESIGN.md`) | full `up -d --build` |
-| 2026-12-03 | `6b8f628` | Public home page, privacy page, first deploy | steps 1–9 |
+| 2026-12-04 | `f3f9809` | Meta domain-verification meta tag on the home page; `create_templates --only` | rebuilt `app`; mannchaha.com then **Verified** in Business Settings → Domains |
+| 2026-12-04 | `f4809ff` | Part payments: payment rows, remaining amounts, one receipt per payment (migration `0007` ran on startup) | rebuilt `app`, `dashboard` |
+| 2026-12-04 | `5d0f212` | UPI-only payments: forwarded bank SMS / UPI screenshot matched to dues, tap to mark paid | rebuilt `app` |
+| 2026-12-04 | `7539aa9` | GST receipt vouchers for advances (migration `0006` ran on startup) | rebuilt `app`, `dashboard` |
+| 2026-12-04 | `4f824b6` | Quote rejected / expired states (migration `0005` ran on startup) | rebuilt `app`, `dashboard` |
+| 2026-12-04 | `cb2f76b` | "Hi" / small talk with no draft open gets a how-to hint, not a new draft | rebuilt `app` |
+| 2026-12-04 | `68e93fd` | Favicon, app icons, web manifest on both sites | rebuilt `app` + `dashboard` |
+| 2026-12-04 | `e6b4e6d` | Compose forces `DATA_DIR=/data` (uploads on the backed-up volume) | restarted `app` |
+| 2026-12-04 | `2c2b917` | Redesign of the dashboard and public pages (`DESIGN.md`) | full `up -d --build` |
+| 2026-12-03 | `bce43d2` | Public home page, privacy page, first deploy | steps 1–9 |
 
-**Production state (2026-12-04, after `c569ec5`):**
+**Production state (2026-12-04, after `f4809ff`):**
 - DB at Alembic migration `0007`: `0005` quote rejected/expired columns, `0006` `receipt_vouchers`, `0007` `payments` (vouchers now one per payment).
 - The `payments` and `receipt_vouchers` tables are empty: no real payment has been recorded yet.
 - Every 2026-12-04 deploy was checked: app healthy, no errors in the log, `/health` ok, dashboard `/login` 200.
