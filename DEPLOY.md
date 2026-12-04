@@ -40,6 +40,7 @@ Files: `docker-compose.prod.yml`, `deploy/Caddyfile`, `deploy/backup.sh`, `.env.
 **Deploy log** (newest first):
 | Date | Commit | What | How |
 |---|---|---|---|
+| 2026-12-04 | `26aead9` | GST receipt vouchers for advances (migration `0006` ran on startup) | rebuilt `app`, `dashboard` |
 | 2026-12-04 | `4c78d03` | Quote rejected / expired states (migration `0005` ran on startup) | rebuilt `app`, `dashboard` |
 | 2026-12-04 | `ebb3f08` | "Hi" / small talk with no draft open gets a how-to hint, not a new draft | rebuilt `app` |
 | 2026-12-04 | `5eec6c2` | Favicon, app icons, web manifest on both sites | rebuilt `app` + `dashboard` |
