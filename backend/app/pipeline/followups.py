@@ -215,6 +215,27 @@ _GREETING_WORDS = {
     "dhanyawad", "theek", "thik", "hai", "accha", "acha", "achha", "haan", "han", "hmm", "test", "testing",
     "नमस्ते", "नमस्कार", "हाय", "हेलो", "राम", "जी", "धन्यवाद", "ठीक", "है", "अच्छा", "हां", "हाँ",
 }
+# A customer saying they paid, without proof: "maine 10000 bhej diye", "payment kar diya", "paise transfer kiye",
+# "paid", "पैसे भेज दिए", "paise pathavle" (Marathi). Their words are never proof: we ask for a screenshot or SMS.
+_MONEY = (r"(paisa|paise|paisaa|payment|pement|paymant|amount|advance|balance|rakam|rupa?y[ea]?|rupees|rs\.?|upi|gpay|"
+          r"google\s*pay|phone\s*pe|phonepe|paytm|\d[\d,]*(?:\.\d+)?\s*(?:k|hazaa?r|hajaa?r|lakh|lac)?|पैसे|पैसा|पेमेंट|रुपये|रुपए)")
+_SENT = (r"(bhej\s*(diy[aei]|di|dia|diye|chuk[aei]|raha|rahi|rahe)|bhej[ae]|transfer\s*(kar\s*)?(diy[aei]|di|kiy[aei]|ki|kar\s*diy[aei])|"
+         r"(pay|payment|send|jama)\s*kar\s*(diy[aei]|di|dia|diye)|kar\s*diy[aei]\s*(pay|payment)|da+l\s*(diy[aei]|di|diye)|"
+         r"(clear\s*)?kar\s*(diy[aei]|di|dia|diye)|sent|paid|done|pathavl[ae]|pathvl[ae]|pathavle|keli|kela|भेज\s*\S*|ट्रांसफर|कर\s*दिया|कर\s*दिए)")
+CUSTOMER_PAID_RE = re.compile(rf"{_MONEY}.*?\b{_SENT}|\b{_SENT}\b.*?{_MONEY}|^\s*(paid|payment\s+done|done\s+payment)\s*[.!]*\s*$",
+                              re.I)
+QUESTION_RE = re.compile(r"\?|\b(kab|kitna|kitne|kitni|kaise|kahan|kaha|kya\s+karna|kidhar|kevha|kiti|when|how)\b", re.I)
+MAX_CLAIM_WORDS = 25
+
+
+def is_payment_claim(text: str) -> bool:
+    """A customer's own words saying they paid (not a question about paying)."""
+    t = (text or "").strip()
+    if not t or len(t.split()) > MAX_CLAIM_WORDS or QUESTION_RE.search(t):
+        return False
+    return bool(CUSTOMER_PAID_RE.search(t))
+
+
 _ELONGATED = re.compile(r"h+i+|he+y+|he+l+o+|hl+o+|o+k+|ok+a+y+|hm+|thanks+|ji+", re.I)
 MAX_GREETING_WORDS = 6
 

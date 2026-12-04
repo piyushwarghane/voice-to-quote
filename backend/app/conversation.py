@@ -62,7 +62,8 @@ from app.models import (Contractor, CustomerProof, InboundMessage, Job, Mileston
 from app.payments.upi import payable_amount, valid_vpa
 from app.pdf.render import pdf_filename, render_quote_pdf
 from app.pipeline.bill import clean_gstin, invoice_field_questions, price_bill, valid_gstin
-from app.pipeline.followups import (MATCH_SCORE, business_hours, contractor_schedule, is_greeting, is_paid, is_rejection, spoken_amount,
+from app.pipeline.followups import (MATCH_SCORE, business_hours, contractor_schedule, is_greeting, is_paid, is_payment_claim,
+                                    is_rejection, spoken_amount,
                                     is_status, is_trigger, milestone_score, names_customer, pct_text, split_schedule)
 from app.pipeline.gst import compute_totals, financial_year
 from app.pipeline.llm import LLM
@@ -94,6 +95,10 @@ NOTE_RATECARD = ("These are photos of the contractor's own OLD quotations or bil
 EXT = {"audio/ogg": ".ogg", "audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/aac": ".aac",
        "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "application/pdf": ".pdf"}
 CSW = timedelta(hours=23, minutes=30)  # WhatsApp's window is 24 h; keep a margin for clock skew/queueing
+PROOF_NEEDED = ("🧾 Payment confirm karne ke liye proof bhejiye:\n"
+                "• UPI app ka screenshot (PhonePe / GPay / Paytm mein payment kholkar *Share receipt*), ya\n"
+                "• bank ka SMS yahan forward kijiye.\n"
+                "Proof milte hi {biz} ko bhej denge.")
 CUSTOMER_RELAY_DAYS = 30  # customer messages are relayed to the contractor this long after a quote was sent
 STATUS_RANK = {"accepted": 0, "sent": 1, "delivered": 2, "read": 3}
 CUSTOMER_ACTIONS = {tpl.ACCEPT, tpl.ASK}
@@ -568,6 +573,9 @@ class Conversation:
             await self.wa.send_text(msg.from_phone, f"👍 Payment ki jaankari {c.business_name} ko bhej di. Woh bank mein "
                                                     "check karke confirm karenge, phir aapko yahin bata denge.")
             await self._offer_customer_proof(db, c, proof)
+            return True
+        if msg.kind == "text" and is_payment_claim(msg.text or ""):  # words aren't proof: ask for it, don't relay
+            await self.wa.send_text(msg.from_phone, PROOF_NEEDED.format(biz=c.business_name))
             return True
         text = f"💬 {who} (quote {quote.number}):\n{msg.text or ''}".rstrip() + f"\n\nJawab: https://wa.me/{msg.from_phone}"
         template = (tpl.CUSTOMER_MESSAGE, tpl.customer_message_components(who, quote.number or "-", msg.from_phone))

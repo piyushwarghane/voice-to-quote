@@ -5,9 +5,12 @@ customer's own words are never proof."""
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal as D
 
+import pytest
+
 from app.conversation import Inbound
 from app.db import SessionLocal
 from app.models import Contractor, CustomerProof, InboundMessage, Payment
+from app.pipeline.followups import is_payment_claim
 from app.pipeline.schemas import SentPayment
 from tests.conftest import PHONE
 from tests.test_flow import CUST
@@ -107,12 +110,27 @@ async def test_bank_sms_outside_both_windows_uses_the_two_templates(contractor):
     assert comps[1]["parameters"][0]["text"] == _q(qid).public_token
 
 
-async def test_customer_words_are_not_proof(contractor):
+async def test_customer_words_are_not_proof_and_ask_for_a_screenshot_or_sms(contractor):
     wa, convo, qid = await _accepted(advance="40")
+    before = len(wa.to(PHONE))
     await convo.handle(Inbound("w1", CUST, "text", text="Maine 10000 bhej diye hain, UPI se"))
-    assert _proofs() == [] and "maine 10000 bhej diye" in wa.to(PHONE)[-1][1].lower()
-    assert wa.to(PHONE)[-1][0] == "text"  # relayed, no mark buttons
-    assert "pahuncha diya" in wa.to(CUST)[-1][1]
+    assert _proofs() == [] and len(wa.to(PHONE)) == before  # nothing reaches the contractor
+    reply = wa.to(CUST)[-1][1]
+    assert "proof bhejiye" in reply and "screenshot" in reply and "SMS" in reply
+    await convo.handle(Inbound("w2", CUST, "text", text="Balance kab tak bhejna hai?"))  # a question is relayed
+    assert "Balance kab tak" in wa.to(PHONE)[-1][1]
+
+
+@pytest.mark.parametrize("text, claim", [
+    ("Maine 10000 bhej diye hain, UPI se", True), ("payment kar diya", True), ("paise transfer kar diye", True),
+    ("paid", True), ("Payment done", True), ("advance bhej diya bhaiya", True), ("GPay se 10k bhej diya", True),
+    ("पैसे भेज दिए", True), ("paise pathavle", True), ("₹10,000 sent", True), ("balance clear kar diya", True),
+    ("payment kab karna hai?", False), ("kitna bhejna hai", False), ("Window ka colour kaunsa hoga?", False),
+    ("ok thanks", False), ("advance kitna hai", False), ("Kal bhejta hoon", False), ("kaam pura kar diya na", False),
+    ("design bhej diya kya", False),
+])
+def test_is_payment_claim(text, claim):
+    assert is_payment_claim(text) is claim
 
 
 async def test_non_payment_photo_is_forwarded_as_the_picture(contractor):
