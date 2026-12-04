@@ -9,8 +9,8 @@ from dataclasses import asdict
 from decimal import Decimal
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, UploadFile
-from fastapi.responses import HTMLResponse, PlainTextResponse, Response
+from fastapi import Depends, FastAPI, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -21,6 +21,7 @@ from app.dashboard_api import router as dashboard_router
 from app.privacy import privacy_page
 from app.site import home_page
 from app.web_style import ICON_FILES, document
+from app import lifecycle
 from app.conversation import Conversation, Inbound, StatusUpdate, amount_due
 from app.db import SessionLocal, init_db
 from app.jobs import enqueue
@@ -219,6 +220,13 @@ background:linear-gradient(180deg,rgba(30,215,96,.25),transparent)}
 .qr svg{width:200px;height:200px}
 code{background:var(--surface-2);padding:2px 8px;border-radius:999px;font-size:13px}
 .pay .pdf{color:var(--ink);font-weight:700}
+.closed{font-size:18px;font-weight:800;margin:22px 0 6px}
+details.decline{margin-top:22px;text-align:left;border-top:1px solid var(--line);padding-top:14px}
+details.decline summary{cursor:pointer;text-align:center;color:var(--muted);font-size:14px;font-weight:700;list-style:none}
+details.decline summary::-webkit-details-marker{display:none}
+details.decline form{display:grid;gap:10px;margin-top:14px}
+details.decline select{font:inherit;padding:12px 14px;border-radius:999px;border:1px solid var(--line);background:var(--surface-2);color:var(--fg)}
+details.decline button{font:inherit;font-weight:700;padding:12px;border-radius:999px;border:1px solid var(--muted);background:transparent;color:var(--fg);cursor:pointer}
 .by{margin-top:18px;font-size:12px}
 .by a{color:var(--muted);text-decoration:none;font-weight:700}
 """
@@ -231,15 +239,43 @@ PAY_BODY = """<main class="pay"><div class="card">
 </div><p class="by"><a href="/">Sent with Mannchaha</a></p></main>"""
 
 
+DECLINE_FORM = """<details class="decline"><summary>Not interested?</summary>
+<form method="post" action="/pay/{token}/decline">
+<select name="reason" aria-label="Reason (optional)">
+<option value="">Reason (optional)</option><option>Price is too high</option><option>Chose another contractor</option>
+<option>Work postponed</option><option>Other</option></select>
+<button type="submit">Tell {biz} I'm not interested</button></form></details>"""
+
+
+@app.post("/pay/{token}/decline")
+async def pay_decline(request: Request, token: str, reason: str = Form("")):
+    """The customer declines from the pay page: the quote becomes rejected and the contractor is told."""
+    if not await request.app.state.conversation.customer_declined(token, reason):
+        raise HTTPException(404, "not found")
+    return RedirectResponse(f"/pay/{token}", status_code=303)
+
+
 @app.get("/pay/{token}", response_class=HTMLResponse)
 def pay_page(token: str):
     with SessionLocal() as db:
         q, c = _quote_by_token(db, token)
+        if lifecycle.expire_if_due(q):  # past its date, though the expiry job hasn't run yet
+            db.commit()
         invoice = q.kind == "invoice"
         noun = "Invoice" if invoice else "Quotation"
         # An invoice is paid in full; a quotation asks for its first milestone (the advance).
         amount, label, paid = amount_due(db, q, c)
-        if paid:
+        biz = html.escape(c.business_name)
+        if q.status == "rejected":
+            label = "Closed"
+            note = "You told us you are not interested." if q.rejected_by == "customer" else "This quotation has been closed."
+            pay = (f'<p class="closed">{note}</p><p class="muted">Changed your mind? Message {biz} on WhatsApp at '
+                   f'+{c.wa_phone}.</p>')
+        elif q.status == "expired":
+            label = "Expired"
+            pay = (f'<p class="closed">⌛ This quotation has expired.</p><p class="muted">It was valid for '
+                   f'{settings.quote_valid_days} days. Message {biz} on WhatsApp at +{c.wa_phone} for a fresh one.</p>')
+        elif paid:
             label = "Paid"
             pay = '<p class="paid">✅ Payment received. Thank you!</p>'
         elif valid_vpa(c.upi_vpa):
@@ -249,6 +285,8 @@ def pay_page(token: str):
                    f'<p class="muted">Or scan with any UPI app. UPI ID: <code>{html.escape(c.upi_vpa)}</code></p>')
         else:
             pay = f'<p class="muted">Please contact {html.escape(c.business_name)} at +{c.wa_phone} for payment details.</p>'
+        if q.kind == "quote" and q.status in lifecycle.OPEN:
+            pay += DECLINE_FORM.format(token=html.escape(token), biz=biz)
         body = PAY_BODY.format(
             biz=html.escape(c.business_name), noun=noun, noun_lower=noun.lower(), number=html.escape(q.number or ""), amount=inr(amount).removesuffix(".00"),
             label=html.escape(label), pay=pay, pdf=f"/q/{html.escape(token)}.pdf",

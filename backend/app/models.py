@@ -64,6 +64,8 @@ class Quote(Base):
     # quote: a quotation (voice note). invoice: a tax invoice / bill of supply (paper bill, Phase 3)
     kind: Mapped[str] = mapped_column(String(10), default="quote", server_default="quote")
     # draft -> awaiting_confirm -> confirmed -> sent -> viewed -> accepted ; or cancelled
+    #   sent/viewed -> rejected (contractor marks it, or the customer declines on the pay page)
+    #   sent/viewed -> expired (QUOTE_VALID_DAYS after sending); rejected/expired -> renewed back to sent/viewed
     # invoices: awaiting_confirm -> confirmed -> sent -> viewed -> paid ; or cancelled
     status: Mapped[str] = mapped_column(String(20), default="draft", index=True)
     number: Mapped[str | None] = mapped_column(String(30), nullable=True)
@@ -84,6 +86,11 @@ class Quote(Base):
     viewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # invoices
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # quotes, set on send
+    expired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    rejected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    rejected_by: Mapped[str | None] = mapped_column(String(10), nullable=True)  # contractor | customer
+    reject_reason: Mapped[str | None] = mapped_column(String(200), nullable=True)  # customer's, from the pay page
     # Read-backs sent for this draft (first one + one per correction): pilot metric "corrections per quote"
     readbacks: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

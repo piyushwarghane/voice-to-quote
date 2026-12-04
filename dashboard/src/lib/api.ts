@@ -130,6 +130,13 @@ export type QuoteDetail = QuoteRow & {
   parent: { quote_id: number; number: string; milestone: string; percent: string } | null;
   messages: { template: string | null; status: string; error: string | null; to_phone: string; created_at: string; updated_at: string }[];
   viewed_at: string | null;
+  expires_at: string | null;
+  expired_at: string | null;
+  rejected_at: string | null;
+  rejected_by: "contractor" | "customer" | null;
+  reject_reason: string | null;
+  can_reject: boolean;
+  can_renew: boolean;
   has_pdf: boolean;
   pay_url: string | null;
 };
@@ -225,6 +232,8 @@ export const STATUS: Record<string, { label: string; tone: "neutral" | "info" | 
   accepted: { label: "Accepted", tone: "good" },
   paid: { label: "Paid", tone: "good" },
   cancelled: { label: "Cancelled", tone: "bad" },
+  rejected: { label: "Rejected", tone: "bad" },
+  expired: { label: "Expired", tone: "neutral" },
   pending: { label: "Pending", tone: "neutral" },
   invoiced: { label: "Invoiced", tone: "info" },
   delivered: { label: "Delivered", tone: "info" },

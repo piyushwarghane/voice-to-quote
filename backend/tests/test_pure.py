@@ -211,8 +211,8 @@ def test_doc_title(kind, doc_type, title):
 from datetime import datetime, timedelta, timezone  # noqa: E402
 
 from app.pipeline.followups import (  # noqa: E402
-    IST, ScheduleError, business_hours, default_schedule, is_greeting, is_paid, is_status, is_trigger, milestone_score,
-    parse_schedule, split_schedule,
+    IST, ScheduleError, business_hours, default_schedule, is_greeting, is_paid, is_rejection, is_status, is_trigger,
+    milestone_score, parse_schedule, split_schedule,
 )
 
 
@@ -304,6 +304,17 @@ def test_contractor_phrases(text, trigger, paid, status):
 ])
 def test_is_greeting(text, greeting):
     assert is_greeting(text) is greeting
+
+
+@pytest.mark.parametrize("text, rejected", [
+    ("Patil ne mana kar diya", True), ("quote reject kar do", True), ("kaam nahi mila", True),
+    ("Joshi ka order cancel ho gaya", True), ("Patil nako mhanala", True), ("customer ne nahi bola", True),
+    ("lost", True), ("inkaar kar diya", True),
+    ("kitchen mein loft nahi chahiye", False),  # a quote detail, not a rejection
+    ("teen khidki", False), ("carcass ho gaya", False), ("paisa aa gaya", False), ("Blossom society", False),
+])
+def test_is_rejection(text, rejected):
+    assert is_rejection(text) is rejected
 
 
 @pytest.mark.parametrize("text, name, aliases, customers, hit", [

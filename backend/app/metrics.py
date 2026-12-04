@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app import ledger
 from app.models import Contractor, Milestone, Quote
 
-SENT = ("sent", "viewed", "accepted", "paid")
+SENT = ("sent", "viewed", "accepted", "paid", "rejected", "expired")  # reached the customer
 CONFIRMED = ("confirmed",) + SENT
 
 

@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app import auth, ledger
+from app import auth, ledger, lifecycle
 from app.config import settings
 from app.db import SessionLocal
 from app.metrics import contractor_metrics
@@ -405,9 +405,42 @@ def get_quote(qid: int, cid: int = Depends(auth.current_contractor_id)):
             "messages": [{"template": m.template, "status": m.status, "error": m.error, "to_phone": m.to_phone,
                           "created_at": _iso(m.created_at), "updated_at": _iso(m.updated_at)} for m in messages],
             "viewed_at": _iso(q.viewed_at),
+            "expires_at": _iso(lifecycle.expiry_of(q)) if q.kind == "quote" else None,
+            "expired_at": _iso(q.expired_at),
+            "rejected_at": _iso(q.rejected_at), "rejected_by": q.rejected_by, "reject_reason": q.reject_reason,
+            "can_reject": q.kind == "quote" and q.status in lifecycle.REJECTABLE,
+            "can_renew": q.kind == "quote" and q.status in lifecycle.RENEWABLE,
             "has_pdf": bool(q.pdf_key),
             "pay_url": f"{base}/pay/{q.public_token}" if live else None,
         }
+
+
+@router.post("/quotes/{qid}/reject")
+def reject_quote(qid: int, cid: int = Depends(auth.current_contractor_id)):
+    """Mark a sent quote as lost (the customer said no). Reminders stop. Nothing is sent to the customer."""
+    with SessionLocal() as db:
+        q = _owned_quote(db, cid, qid)
+        try:
+            lifecycle.reject(q, by="contractor")
+        except lifecycle.LifecycleError as e:
+            raise HTTPException(409, e.message) from None
+        db.commit()
+        return {"ok": True, "status": q.status}
+
+
+@router.post("/quotes/{qid}/renew")
+def renew_quote(qid: int, cid: int = Depends(auth.current_contractor_id)):
+    """Reopen an expired or rejected quote for QUOTE_VALID_DAYS more: the customer's existing WhatsApp
+    message (Accept button, pay link) works again. Nothing is sent to the customer."""
+    with SessionLocal() as db:
+        c = _db_contractor(db, cid)
+        q = _owned_quote(db, cid, qid)
+        try:
+            lifecycle.renew(db, c, q)
+        except lifecycle.LifecycleError as e:
+            raise HTTPException(409, e.message) from None
+        db.commit()
+        return {"ok": True, "status": q.status, "expires_at": _iso(q.expires_at)}
 
 
 @router.get("/quotes/{qid}/pdf")

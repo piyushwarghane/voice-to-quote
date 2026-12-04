@@ -17,6 +17,9 @@ Customer (the number a quote was sent to):
         pay link for the first milestone
     Question tap / free text -> relayed to the contractor
     no answer -> quote_reminder template on day 2 and day 5 (scheduled jobs)
+    still no answer after QUOTE_VALID_DAYS -> [quote: expired] (contractor pinged inside their window)
+    "Not interested" on the pay page -> [quote: rejected], contractor told
+    Accept tap on an expired / rejected quote -> customer told, contractor offered a Renew button
 
 Phase 4, payments (contractor):
     confirming a quote freezes its payment schedule (Milestone rows: advance / stages / balance)
@@ -24,6 +27,8 @@ Phase 4, payments (contractor):
     invoice sent -> payment_reminder template at +3 and +7 days until it is marked paid
     "paisa aa gaya" -> which payment? -> tap -> [invoice: paid] / milestone paid, reminders stop
     "hisaab" -> list of what customers still owe
+    "Patil ne mana kar diya" -> which quote? -> tap -> [quote: rejected], reminders stop (customer not told)
+    Renew tap on an expired / rejected quote -> back to sent/viewed for QUOTE_VALID_DAYS more
 
 Nothing reaches a customer without the contractor's explicit tap on the send button.
 """
@@ -46,15 +51,15 @@ from app.config import settings
 from app.db import SessionLocal
 from app.jobs import PAYMENT_REMINDER as PAYMENT_REMINDER_JOB
 from app.jobs import QUOTE_NUDGE, WA_INBOUND, enqueue
-from app import ledger
+from app import ledger, lifecycle
 from app.ledger import INVOICE_SENT_STATES, Due, PaymentError, milestones_of  # noqa: F401  (re-exported)
 from app.models import (Contractor, InboundMessage, Job, Milestone, OutboundMessage, PendingMedia, Quote,
                         RateCardDraft, RateItem)
 from app.payments.upi import payable_amount, valid_vpa
 from app.pdf.render import pdf_filename, render_quote_pdf
 from app.pipeline.bill import clean_gstin, invoice_field_questions, price_bill, valid_gstin
-from app.pipeline.followups import (MATCH_SCORE, business_hours, contractor_schedule, is_greeting, is_paid, is_status,
-                                    is_trigger, milestone_score, names_customer, pct_text, split_schedule)
+from app.pipeline.followups import (MATCH_SCORE, business_hours, contractor_schedule, is_greeting, is_paid, is_rejection,
+                                    is_status, is_trigger, milestone_score, names_customer, pct_text, split_schedule)
 from app.pipeline.gst import compute_totals, financial_year
 from app.pipeline.llm import LLM
 from app.pipeline.phone import looks_like_phone_only, normalize_in_phone
@@ -89,7 +94,7 @@ CUSTOMER_RELAY_DAYS = 30  # customer messages are relayed to the contractor this
 STATUS_RANK = {"accepted": 0, "sent": 1, "delivered": 2, "read": 3}
 CUSTOMER_ACTIONS = {tpl.ACCEPT, tpl.ASK}
 FIRST_CONTACT = (tpl.QUOTE_SENT, tpl.INVOICE_SENT)  # templates that carry the document itself
-SENT_STATES = ("sent", "viewed", "accepted", "paid")
+SENT_STATES = ("sent", "viewed", "accepted", "paid", "rejected", "expired")
 
 
 @dataclass
@@ -322,6 +327,8 @@ class Conversation:
             if is_paid(text):
                 await self._on_paid_text(db, c, text)
                 return
+            if is_rejection(text) and await self._on_reject_text(db, c, text):
+                return
             if is_trigger(text) and await self._on_milestone_text(db, c, text):
                 return
         if open_quote is None and (phone := looks_like_phone_only(text)):
@@ -411,6 +418,12 @@ class Conversation:
         if action == "msp":
             await self._mark_milestone_paid(db, c, qid)
             return
+        if action == "rej":
+            await self._mark_rejected(db, c, qid)
+            return
+        if action == "renew":
+            await self._renew(db, c, qid)
+            return
         if action == "no":
             await self.wa.send_text(c.wa_phone, "👍 Theek hai.")
             return
@@ -458,6 +471,22 @@ class Conversation:
 
         if quote.status == "accepted":
             await self.wa.send_text(msg.from_phone, "✅ Yeh quote pehle hi accept ho chuka hai.")
+            return
+        if lifecycle.expire_if_due(quote):  # past its date, though the expiry job hasn't run yet
+            db.commit()
+        if quote.status in lifecycle.RENEWABLE:
+            # Expired, or declined earlier: the customer wants it after all. The contractor decides.
+            why = "expire ho gaya hai" if quote.status == "expired" else "band kar diya gaya tha"
+            await self.wa.send_text(msg.from_phone, f"⌛ Yeh quotation {why}. {c.business_name} ko bata diya hai, "
+                                                    "woh aapse sampark karenge.")
+            await self._notify(
+                c, quote,
+                f"🔔 {who} quote {quote.number} (₹{_rupees(quote.grand_total)}) accept karna chahte hain, lekin "
+                f"woh {'expire ho chuka hai' if quote.status == 'expired' else 'rejected mark hai'}.\n"
+                f"Renew karein to unka Accept phir se chalega ({settings.quote_valid_days} din). Number: +{msg.from_phone}",
+                (tpl.CUSTOMER_MESSAGE, tpl.customer_message_components(who, quote.number or "-", msg.from_phone)),
+                buttons=[(f"renew:{quote.id}", "♻️ Renew karo"), ("no:0", "❌ Nahi")],
+            )
             return
         if quote.status not in ("sent", "viewed"):
             await self.wa.send_text(msg.from_phone, "Yeh quote ab active nahi hai.")
@@ -743,6 +772,8 @@ class Conversation:
             for n, d in enumerate(days, 1):
                 enqueue(db, kind, {"quote_id": quote.id, "n": n}, key=c.wa_phone,
                         run_at=business_hours(now + timedelta(days=d)))
+            if quote.kind == "quote":
+                lifecycle.start_validity(db, c, quote, now)
         db.commit()
         if quote.status == "paid":
             after = "Payment pehle hi mil chuka hai, invoice paid hai."
@@ -754,14 +785,18 @@ class Conversation:
                                             f"ko bhej diya. {after}")
 
     async def _notify(
-        self, c: Contractor, quote: Quote, text: str, template: tuple[str, list[dict]] | None
+        self, c: Contractor, quote: Quote, text: str, template: tuple[str, list[dict]] | None,
+        buttons: list[tuple[str, str]] | None = None,
     ) -> None:
-        """Message the contractor: free-form `text` inside their 24 h window, else the fixed-wording
-        `template` (name, components) from whatsapp.templates, or nothing when it is None (news not worth
-        a paid template)."""
+        """Message the contractor: free-form `text` (with reply `buttons`, if any) inside their 24 h window,
+        else the fixed-wording `template` (name, components) from whatsapp.templates, or nothing when it is
+        None (news not worth a paid template)."""
         try:
             if c.last_inbound_at and _now() - _aware(c.last_inbound_at) < CSW:
-                await self.wa.send_text(c.wa_phone, text)
+                if buttons:
+                    await self.wa.send_buttons(c.wa_phone, text, buttons)
+                else:
+                    await self.wa.send_text(c.wa_phone, text)
             elif template:
                 await self.wa.send_template(c.wa_phone, template[0], settings.wa_template_lang, template[1])
         except Exception:
@@ -938,6 +973,115 @@ class Conversation:
         if nxt.status == "invoiced":
             return f"\n\nAgla: {nxt.name} ₹{_rupees(nxt.amount)} (invoice bhej diya hai)."
         return f"\n\nAgla stage: {nxt.name} {pct_text(nxt.percent)}% ₹{_rupees(nxt.amount)}. Pura ho to bataiye."
+
+    # ---------- quote lifecycle: rejected / expired / renewed ----------
+    def _rejectable_quotes(self, db: Session, c: Contractor) -> list[Quote]:
+        return list(db.scalars(
+            select(Quote).where(Quote.contractor_id == c.id, Quote.kind == "quote",
+                                Quote.status.in_(lifecycle.REJECTABLE))
+            .order_by(Quote.sent_at.desc())
+        ))
+
+    async def _on_reject_text(self, db: Session, c: Contractor, text: str) -> bool:
+        """'Patil ne mana kar diya' -> confirm which sent quote is lost. False (not handled) when there
+        is no sent quote, so the message goes on to the normal flow."""
+        quotes = self._rejectable_quotes(db, c)
+        if not quotes:
+            return False
+        quotes = [q for q in quotes if names_customer(text, q.customer_name)] or quotes
+
+        def label(q: Quote) -> str:
+            return f"{q.customer_name or q.number} — quote {q.number} ₹{_rupees(q.grand_total)}"
+
+        if len(quotes) == 1:
+            q = quotes[0]
+            await self.wa.send_buttons(
+                c.wa_phone, f"❌ {label(q)}\n\nCustomer ne mana kar diya? Rejected mark karun? (Reminder band ho "
+                            "jayenge. Customer ko kuch nahi bheja jayega.)",
+                [(f"rej:{q.id}", "✅ Haan, rejected"), ("no:0", "❌ Nahi")],
+            )
+            return True
+        lines = [f"{i}. {label(q)}" for i, q in enumerate(quotes[:3], 1)]
+        more = "\n\nYahan nahi hai? Customer ke naam ke saath likhiye, jaise 'Patil ne mana kar diya'." if len(quotes) > 3 else ""
+        await self.wa.send_buttons(
+            c.wa_phone, "❌ Kis customer ne mana kiya?\n" + "\n".join(lines) + more,
+            [(f"rej:{q.id}", f"{i}. {q.customer_name or q.number}"[:20]) for i, q in enumerate(quotes[:3], 1)],
+        )
+        return True
+
+    async def _mark_rejected(self, db: Session, c: Contractor, ref: str) -> None:
+        q = db.get(Quote, int(ref)) if ref.isdigit() else None
+        if q is None or q.contractor_id != c.id:
+            await self.wa.send_text(c.wa_phone, "Yeh quote ab active nahi hai.")
+            return
+        try:
+            changed = lifecycle.reject(q, by="contractor")
+        except lifecycle.LifecycleError:
+            await self.wa.send_text(c.wa_phone, f"Quote {q.number} ab reject nahi ho sakta (status: {q.status}).")
+            return
+        db.commit()
+        if not changed:
+            await self.wa.send_text(c.wa_phone, f"Quote {q.number} pehle hi rejected hai.")
+            return
+        await self.wa.send_text(c.wa_phone, f"❌ {q.customer_name or 'Customer'} — quote {q.number} rejected mark kiya. "
+                                            "Reminder band. Customer phir maane to 'Renew' kar sakte ho (dashboard se bhi).")
+
+    async def _renew(self, db: Session, c: Contractor, ref: str) -> None:
+        q = db.get(Quote, int(ref)) if ref.isdigit() else None
+        if q is None or q.contractor_id != c.id:
+            await self.wa.send_text(c.wa_phone, "Yeh quote ab active nahi hai.")
+            return
+        if q.status in lifecycle.OPEN:
+            await self.wa.send_text(c.wa_phone, f"Quote {q.number} pehle se customer ke paas active hai.")
+            return
+        try:
+            lifecycle.renew(db, c, q)
+        except lifecycle.LifecycleError:
+            await self.wa.send_text(c.wa_phone, f"Quote {q.number} renew nahi ho sakta (status: {q.status}).")
+            return
+        db.commit()
+        await self.wa.send_text(c.wa_phone, f"♻️ Quote {q.number} phir se {settings.quote_valid_days} din ke liye valid. "
+                                            f"{q.customer_name or 'Customer'} ab apne purane message se Accept kar sakte hain.")
+
+    async def expire_quote(self, quote_id: int) -> None:
+        """Job handler: an unanswered quote reaches its expiry. The contractor is told inside their 24 h
+        window only (no paid template for this)."""
+        with self.session_factory() as db:
+            q = db.get(Quote, quote_id)
+            if q is None or not lifecycle.expire_if_due(q):
+                return  # answered, renewed (a later expiry) or gone
+            db.commit()
+            c = db.get(Contractor, q.contractor_id)
+            await self._notify(
+                c, q, f"⌛ {q.customer_name or 'Customer'} ne quote {q.number} (₹{_rupees(q.grand_total)}) "
+                      f"{settings.quote_valid_days} din mein accept nahi kiya, isliye woh expire ho gaya.\n"
+                      "Baat chal rahi hai to Renew kijiye.",
+                None, buttons=[(f"renew:{q.id}", "♻️ Renew karo"), ("no:0", "👍 Theek hai")],
+            )
+
+    async def customer_declined(self, token: str, reason: str | None) -> bool:
+        """The customer tapped "Not interested" on the pay page. False if the token is unknown.
+        Idempotent: a second submit changes nothing and sends nothing."""
+        with self.session_factory() as db:
+            q = db.scalar(select(Quote).where(Quote.public_token == token)) if token else None
+            if q is None:
+                return False
+            try:
+                changed = lifecycle.reject(q, by="customer", reason=reason)
+            except lifecycle.LifecycleError:
+                return True  # accepted meanwhile, or an invoice: nothing to do
+            db.commit()
+            if changed:
+                c = db.get(Contractor, q.contractor_id)
+                who = q.customer_name or (f"+{q.customer_phone}" if q.customer_phone else "Customer")
+                why = f"\nWajah: {q.reject_reason}" if q.reject_reason else ""
+                await self._notify(
+                    c, q, f"🙁 {who} ne quote {q.number} (₹{_rupees(q.grand_total)}) ke liye mana kar diya.{why}\n"
+                          "Reminder band kar diye. Unka mann badle to Renew kar sakte ho.",
+                    (tpl.CUSTOMER_MESSAGE, tpl.customer_message_components(who, q.number or "-", q.customer_phone or "-")),
+                    buttons=[(f"renew:{q.id}", "♻️ Renew karo"), ("no:0", "👍 Theek hai")],
+                )
+            return True
 
     async def _payment_status(self, db: Session, c: Contractor) -> None:
         dues = self._payments_due(db, c)

@@ -23,6 +23,8 @@ const STATUSES = [
   { value: "confirmed", label: "Ready to send" },
   { value: "accepted", label: "Accepted" },
   { value: "paid", label: "Paid" },
+  { value: "rejected", label: "Rejected" },
+  { value: "expired", label: "Expired" },
   { value: "cancelled", label: "Cancelled" },
 ];
 

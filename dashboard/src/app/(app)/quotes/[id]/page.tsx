@@ -1,17 +1,18 @@
 "use client";
 
 import Link from "next/link";
-import { Suspense } from "react";
+import { Suspense, useState } from "react";
 import { useParams } from "next/navigation";
-import useSWR from "swr";
-import { ArrowLeft, Copy, FileDown, MessageCircleQuestion } from "lucide-react";
+import useSWR, { useSWRConfig } from "swr";
+import { ArrowLeft, Copy, FileDown, MessageCircleQuestion, RotateCcw, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ErrorNote, LoadingRows, StatusBadge } from "@/components/bits";
 import { DocCover } from "@/components/quote-list";
-import { date, dateTime, fetcher, inr, num, phone, TEMPLATE_LABEL, type QuoteDetail } from "@/lib/api";
+import { date, dateTime, fetcher, inr, num, phone, send, TEMPLATE_LABEL, type QuoteDetail } from "@/lib/api";
 
 function Row({ label, value, strong }: { label: string; value: string; strong?: boolean }) {
   return (
@@ -32,7 +33,25 @@ export default function QuoteDetailPage() {
 
 function QuoteDetail() {
   const { id } = useParams<{ id: string }>();
-  const { data: q, error } = useSWR<QuoteDetail>(`/api/quotes/${id}`, fetcher);
+  const { data: q, error, mutate } = useSWR<QuoteDetail>(`/api/quotes/${id}`, fetcher);
+  const { mutate: mutateAll } = useSWRConfig();
+  const [confirmReject, setConfirmReject] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  async function act(action: "reject" | "renew") {
+    setBusy(true);
+    try {
+      await send("POST", `/api/quotes/${id}/${action}`);
+      toast.success(action === "reject" ? "Marked as rejected. Reminders stopped." : "Renewed. The customer can accept again.");
+      setConfirmReject(false);
+      await mutate();
+      mutateAll((key) => typeof key === "string" && (key.startsWith("/api/quotes") || key === "/api/stats"));
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not update the quote");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   if (error) return <ErrorNote error={error} />;
   if (!q) return <LoadingRows rows={6} />;
@@ -44,7 +63,10 @@ function QuoteDetail() {
     { label: "Sent", at: q.sent_at },
     { label: "Seen", at: q.viewed_at },
     { label: q.kind === "invoice" ? "Paid" : "Accepted", at: q.kind === "invoice" ? q.paid_at : q.accepted_at },
+    { label: "Expired", at: q.expired_at },
+    { label: q.rejected_by === "customer" ? "Declined by customer" : "Marked rejected", at: q.rejected_at },
   ].filter((e) => e.at);
+  const open = q.status === "sent" || q.status === "viewed";
 
   return (
     <>
@@ -87,6 +109,16 @@ function QuoteDetail() {
               <Copy /> Pay link
             </Button>
           )}
+          {q.can_renew && (
+            <Button disabled={busy} onClick={() => act("renew")}>
+              <RotateCcw /> Renew
+            </Button>
+          )}
+          {q.can_reject && (
+            <Button variant="outline" disabled={busy} onClick={() => setConfirmReject(true)}>
+              <XCircle /> Mark rejected
+            </Button>
+          )}
         </div>
       </div>
 
@@ -99,6 +131,23 @@ function QuoteDetail() {
               {q.questions.map((x, i) => <li key={i}>{x}</li>)}
             </ul>
           )}
+        </div>
+      )}
+
+      {q.status === "rejected" && (
+        <div className="mb-6 rounded-lg bg-destructive/10 p-4 text-sm text-destructive">
+          <p className="font-bold">
+            {q.rejected_by === "customer" ? "The customer said they are not interested" : "You marked this quote as rejected"}
+            {q.rejected_at && ` on ${date(q.rejected_at)}`}.
+          </p>
+          {q.reject_reason && <p className="mt-0.5">Reason: {q.reject_reason}</p>}
+          <p className="mt-0.5">Reminders have stopped. If they change their mind, tap Renew: their Accept button and pay link work again.</p>
+        </div>
+      )}
+      {q.status === "expired" && (
+        <div className="mb-6 rounded-lg bg-muted p-4 text-sm text-muted-foreground">
+          <p className="font-bold text-foreground">This quote expired{q.expired_at && ` on ${date(q.expired_at)}`} without an answer.</p>
+          <p className="mt-0.5">Reminders have stopped. Still talking to the customer? Tap Renew: their Accept button and pay link work again.</p>
         </div>
       )}
 
@@ -201,6 +250,11 @@ function QuoteDetail() {
                     <span className="text-muted-foreground">{e.label}</span><span>{dateTime(e.at)}</span>
                   </li>
                 ))}
+                {open && q.expires_at && (
+                  <li className="flex justify-between gap-3">
+                    <span className="text-muted-foreground">Valid until</span><span>{date(q.expires_at)}</span>
+                  </li>
+                )}
               </ul>
               {q.messages.length > 0 && (
                 <div className="border-t pt-3">
@@ -223,6 +277,21 @@ function QuoteDetail() {
           </Card>
         </aside>
       </div>
+      <Dialog open={confirmReject} onOpenChange={setConfirmReject}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Mark as rejected?</DialogTitle>
+            <DialogDescription>
+              {q.customer_name || "The customer"} said no to quote {q.number}. Reminders to them stop. Nothing is sent to the customer,
+              and you can renew it later.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmReject(false)}>Keep it open</Button>
+            <Button disabled={busy} onClick={() => act("reject")}>{busy ? "Saving…" : "Yes, rejected"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }

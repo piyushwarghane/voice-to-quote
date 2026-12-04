@@ -162,6 +162,20 @@ def is_status(text: str) -> bool:
     return bool(STATUS_RE.match(text))
 
 
+# The customer said no: "Patil ne mana kar diya", "quote reject", "kaam nahi mila", "order cancel ho gaya",
+# "nako mhanala" (Marathi). Only checked with no draft open, and only acted on when a sent quote exists;
+# the contractor still confirms which quote with a button.
+REJECT_RE = re.compile(
+    r"\b(mana|manaa|inkaa?r)\s*(kar|kr|kiya|ho)|\breject(ed|kar|kiya)?\b|\blost\b|"
+    r"\b(order|kaam|kam|deal|quote|quotation|job)\s+(nahi|nahin|nai|nhi)\s+(mila|diya|hua|hoga|chahiye)\b|"
+    r"\b(order|deal|quote|quotation|job)\s+(cancel|radd)\b|\bnako\s+(mhan|bol)|\b(nahi|nahin|nai|nhi)\s+bol[ae]\b",
+    re.I)
+
+
+def is_rejection(text: str) -> bool:
+    return len(text.split()) <= MAX_TRIGGER_WORDS and bool(REJECT_RE.search(text))
+
+
 # Small talk with no draft open ("Hi", "namaste ji", "good morning", "ok thanks", "🙏"): reply with a hint
 # instead of sending it to Claude as a new quote (a bare "Hi" used to start an empty draft).
 _GREETING_WORDS = {

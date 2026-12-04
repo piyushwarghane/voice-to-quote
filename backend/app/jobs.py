@@ -36,6 +36,7 @@ WA_INBOUND = "wa_inbound"
 WA_STATUS = "wa_status"
 QUOTE_NUDGE = "quote_nudge"  # payload {quote_id, n}: n-th reminder about an unanswered quote
 PAYMENT_REMINDER = "payment_reminder"  # payload {quote_id, n}: n-th reminder about an unpaid invoice
+QUOTE_EXPIRE = "quote_expire"  # payload {quote_id}: an unanswered quote reaches its expiry (re-checks expires_at)
 
 
 def _now() -> datetime:

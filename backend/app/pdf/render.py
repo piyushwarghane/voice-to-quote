@@ -10,6 +10,7 @@ from pathlib import Path
 
 from fpdf import FPDF
 
+from app.config import settings
 from app.models import Contractor, Quote
 from app.pipeline.gst import IST, Totals
 from app.pipeline.states import state_name
@@ -169,7 +170,7 @@ def render_quote_pdf(contractor: Contractor, quote: Quote, totals: Totals) -> by
     if invoice:
         terms = ["Reverse charge: No."] if totals.doc_type == "tax_invoice" else []  # Rule 46
     else:
-        terms = ["Quotation valid for 15 days.", "Measurements are approximate; final bill as per actual work."]
+        terms = [f"Quotation valid for {settings.quote_valid_days} days.", "Measurements are approximate; final bill as per actual work."]
     if contractor.upi_vpa:
         terms.append(f"Payments by UPI to: {contractor.upi_vpa}")
     pdf.ln(4)

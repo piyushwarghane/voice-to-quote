@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     pending_media_minutes: int = 15  # photos sent this long before a voice note are attached to it
 
     # Phase 4 follow-ups (days after sending; times are moved into 10:00-19:00 IST). JSON lists in .env.
+    quote_valid_days: int = 15  # printed on the PDF; an unanswered quote expires this long after sending
     quote_nudge_days: list[int] = [2, 5]  # quote_reminder to a customer who hasn't accepted or replied
     payment_reminder_days: list[int] = [3, 7]  # payment_reminder on an unpaid invoice
 
