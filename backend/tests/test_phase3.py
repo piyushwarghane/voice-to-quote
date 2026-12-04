@@ -181,7 +181,7 @@ async def test_photo_menu_button_and_pay_page_asks_full_amount(contractor):
     wa, convo = make(llm)
     await convo.handle(Inbound("p1", PHONE, "image", media_id="i1", mime="image/jpeg"))
     kind, (body, buttons) = wa.sent[-1]
-    assert kind == "buttons" and [b[0] for b in buttons] == ["bill:go", "ratecard:go"]
+    assert kind == "buttons" and [b[0] for b in buttons] == ["bill:go", "ratecard:go", "pay:go"]
 
     await convo.handle(Inbound("b1", PHONE, "button", button_id="bill:go"))
     assert wa.sent[-1][0] == "buttons" and "Invoice draft" in wa.sent[-1][1][0]

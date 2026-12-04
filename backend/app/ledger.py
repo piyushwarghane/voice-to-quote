@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app import receipts
 from app.models import Contractor, Milestone, Quote
-from app.pipeline.followups import pct_text
+from app.pipeline.followups import names_customer, pct_text
 from app.pipeline.words import inr
 
 INVOICE_SENT_STATES = ("sent", "viewed", "paid")
@@ -33,6 +33,7 @@ class Due:
     label: str  # e.g. "invoice INV/26-27/0002" or "Advance 40% (quote Q/26-27/0001)"
     quote_id: int  # the invoice, or the quote the milestone belongs to
     since: datetime | None = None  # invoice sent / quote accepted
+    number: str = ""  # the invoice's or quote's number (a UPI payment note may carry it)
 
     def text(self) -> str:
         return f"{self.who} — {self.label} — ₹{rupees(self.amount)}"
@@ -86,7 +87,8 @@ def payments_due(db: Session, c: Contractor) -> list[Due]:
         .order_by(Quote.sent_at.desc())
     ).all()
     for inv in invoices:
-        dues.append(Due(f"paid:{inv.id}", who(inv), inv.grand_total, f"invoice {inv.number}", inv.id, inv.sent_at))
+        dues.append(Due(f"paid:{inv.id}", who(inv), inv.grand_total, f"invoice {inv.number}", inv.id, inv.sent_at,
+                        inv.number or ""))
     accepted = db.scalars(
         select(Quote).where(Quote.contractor_id == c.id, Quote.kind == "quote", Quote.status == "accepted")
         .order_by(Quote.accepted_at.desc())
@@ -95,8 +97,30 @@ def payments_due(db: Session, c: Contractor) -> list[Due]:
         nxt = next((m for m in milestones_of(db, q.id) if m.status != "paid"), None)
         if nxt is not None and not invoice_sent(db, nxt):  # a sent invoice is listed above
             dues.append(Due(f"msp:{nxt.id}", who(q), nxt.amount,
-                            f"{nxt.name} {pct_text(nxt.percent)}% (quote {q.number})", q.id, q.accepted_at))
+                            f"{nxt.name} {pct_text(nxt.percent)}% (quote {q.number})", q.id, q.accepted_at,
+                            q.number or ""))
     return dues
+
+
+AMOUNT_SLACK = Decimal("1")  # grand totals are rounded to the rupee
+
+
+def match_payment(dues: list[Due], amount: Decimal | None, payer: str | None = None, note: str | None = None
+                  ) -> list[Due]:
+    """Which dues a received payment (from a UPI screenshot or bank SMS) is likely for, best first.
+    A document number in the payment note wins; then the amount (to the rupee), narrowed by the payer's
+    name when that leaves some. Empty when nothing fits: the caller lists everything instead."""
+    if note:
+        by_number = [d for d in dues if d.number and d.number.lower() in note.lower()]
+        if by_number:
+            return by_number
+    if amount is None:
+        return []
+    same = [d for d in dues if abs(d.amount - amount) <= AMOUNT_SLACK]
+    if payer and len(same) > 1:
+        named = [d for d in same if names_customer(payer, d.who)]
+        same = named or same
+    return same
 
 
 def upcoming_stages(db: Session, c: Contractor, dues: list[Due]) -> list[tuple[Milestone, Quote]]:

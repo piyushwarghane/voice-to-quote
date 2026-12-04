@@ -28,6 +28,8 @@ Phase 4, payments (contractor):
     "paisa aa gaya" -> which payment? -> tap -> [invoice: paid] / milestone paid, reminders stop
     "hisaab" -> list of what customers still owe
     stage paid before its invoice ("advance aa gaya" -> tap) -> receipt voucher PDF to the contractor (receipts.py)
+    forwarded bank SMS, or UPI screenshot ("paisa aa gaya" caption / Payment aaya button) -> matched to a due
+        -> same paid:/msp: confirm tap (payments are UPI-only: nothing is marked paid without it)
     "Patil ne mana kar diya" -> which quote? -> tap -> [quote: rejected], reminders stop (customer not told)
     Renew tap on an expired / rejected quote -> back to sent/viewed for QUOTE_VALID_DAYS more
 
@@ -53,6 +55,7 @@ from app.db import SessionLocal
 from app.jobs import PAYMENT_REMINDER as PAYMENT_REMINDER_JOB
 from app.jobs import QUOTE_NUDGE, WA_INBOUND, enqueue
 from app import ledger, lifecycle, receipts
+from app.payments.upi_sms import amount_of, parse_upi_sms
 from app.ledger import INVOICE_SENT_STATES, Due, PaymentError, milestones_of  # noqa: F401  (re-exported)
 from app.models import (Contractor, InboundMessage, Job, Milestone, OutboundMessage, PendingMedia, Quote,
                         RateCardDraft, RateItem)
@@ -171,7 +174,8 @@ def greeting_hint(c: Contractor) -> str:
         "🎙️ Naya quote: site se *voice note* bhejiye. Customer ka naam, jagah, items aur size boliye.\n"
         "_Jaise: \"Patil ji, Kothrud. Kitchen carcass 42 square feet, loft 2 nos.\"_\n"
         "📄 Kaagaz ka bill: photo bhejkar *bill banao* likhiye.\n"
-        "💰 Kiska kitna baaki: *hisaab* likhiye."
+        "💰 Kiska kitna baaki: *hisaab* likhiye.\n"
+        "✅ Payment aaya: bank ka SMS ya UPI screenshot yahan forward kijiye."
     )
 
 
@@ -289,6 +293,10 @@ class Conversation:
         already = self._pending_media(db, c)
         db.add(PendingMedia(contractor_id=c.id, storage_key=key, mime=mime or "image/jpeg"))
         action = command(msg.text)
+        if not action and msg.text and is_paid(msg.text):  # screenshot captioned "paisa aa gaya"
+            db.flush()
+            await self._read_payment_screenshot(db, c, self._pending_media(db, c)[-1:])
+            return
         if action:
             # Pages of one bill arrive as separate messages (often with the caption on the first one):
             # start reading a little later, through the job queue, so the remaining pages are included.
@@ -307,13 +315,18 @@ class Conversation:
                 c.wa_phone,
                 "📷 Mil gaya.\n🎙️ Site ki photo hai? Ab voice note bhejiye.\n"
                 "📄 Kaagaz ka bill/quotation hai? *Bill banao* dabaiye.\n"
-                "📒 Purane quotes se rate card banana hai? *Rate card* dabaiye.",
-                [("bill:go", "📄 Bill banao"), ("ratecard:go", "📒 Rate card banao")],
+                "📒 Purane quotes se rate card banana hai? *Rate card* dabaiye.\n"
+                "💰 Customer ke UPI payment ka screenshot hai? *Payment aaya* dabaiye.",
+                [("bill:go", "📄 Bill banao"), ("ratecard:go", "📒 Rate card banao"), ("pay:go", "💰 Payment aaya")],
             )
 
     async def _on_text(self, db: Session, c: Contractor, text: str) -> None:
         if action := command(text):
             await (self._new_bill if action == "bill" else self._new_rate_card)(db, c)
+            return
+        if (proof := parse_upi_sms(text)) is not None:
+            # A forwarded bank SMS is never a reply to a draft, so this is checked even with one open.
+            await self._on_payment_proof(db, c, proof)
             return
         open_quote = self._open_quote(db, c)
         if open_quote is None:
@@ -406,6 +419,10 @@ class Conversation:
             return
         if action == "ratecard":
             await self._new_rate_card(db, c)
+            return
+        if action == "pay":
+            rows = self._pending_media(db, c)
+            await self._read_payment_screenshot(db, c, rows[-1:])
             return
         if action in ("rc_save", "rc_incl", "rc_cancel"):
             await self._on_rate_card_button(db, c, action, qid)
@@ -937,6 +954,68 @@ class Conversation:
         await self.wa.send_buttons(
             c.wa_phone, "💰 Kiska payment aaya?\n" + "\n".join(lines) + more,
             [(d.button_id, f"{i}. {d.who}"[:20]) for i, d in enumerate(dues[:3], 1)],
+        )
+
+    # ---------- "payment aaya": a forwarded bank SMS or UPI screenshot ----------
+    async def _read_payment_screenshot(self, db: Session, c: Contractor, rows: list[PendingMedia]) -> None:
+        """Read a UPI screenshot (vision), then suggest which due it pays. The image is used up either way,
+        so it never ends up in a quote."""
+        if not rows:
+            await self.wa.send_text(c.wa_phone, "📷 Payment ka screenshot bhejiye (ya bank ka SMS forward kijiye).")
+            return
+        try:
+            images = [(await self.storage.get(m.storage_key), m.mime) for m in rows]
+            proof = await self.llm.read_payment(images)
+        except Exception:
+            log.exception("payment screenshot read failed for contractor %s", c.id)
+            proof = None
+        for m in rows:
+            db.delete(m)
+        db.commit()
+        if proof is None:
+            await self.wa.send_text(c.wa_phone, "⚠️ Screenshot padh nahi paaya. Bank ka SMS forward kijiye, "
+                                                "ya 'Patil ka paisa aa gaya' likhiye.")
+            return
+        await self._on_payment_proof(db, c, proof)
+
+    async def _on_payment_proof(self, db: Session, c: Contractor, proof) -> None:
+        """Match a received payment to what customers owe; the contractor confirms with the usual
+        paid:/msp: buttons (which stop reminders and issue a receipt voucher). Nothing is marked here."""
+        if not proof.is_payment_received:
+            await self.wa.send_text(c.wa_phone, "🤔 Isme payment *aaya* nahi, *bheja* gaya lagta hai (ya yeh payment "
+                                                "ka message nahi hai). Customer se aaye payment ka SMS ya screenshot bhejiye.")
+            return
+        amount = amount_of(proof)
+        got = f"💰 ₹{_rupees(amount)} aaya" if amount else "💰 Payment aaya"
+        if proof.payer_name:
+            got += f" — {proof.payer_name}"
+        if proof.upi_ref:
+            got += f" (UPI ref {proof.upi_ref})"
+        dues = self._payments_due(db, c)
+        if not dues:
+            await self.wa.send_text(c.wa_phone, f"{got}.\nLekin koi baaki payment nahi mila. (Pehle quote accept ho "
+                                                "ya invoice bheja jaye.)")
+            return
+        hits = ledger.match_payment(dues, amount, proof.payer_name, proof.note)
+        if len(hits) == 1:
+            d = hits[0]
+            await self.wa.send_buttons(
+                c.wa_phone, f"{got}\n\n{d.text()}\n\nYahi payment hai? Paid mark karun? (Iske reminder band ho jayenge.)",
+                [(d.button_id, "✅ Haan, paid"), ("no:0", "❌ Nahi")],
+            )
+            return
+        if hits:
+            intro = f"{got}\n\nIs amount ke {len(hits)} baaki payment hain. Kiska hai?"
+            choices = hits
+        else:
+            named = [d for d in dues if proof.payer_name and names_customer(proof.payer_name, d.who)]
+            choices = named or dues
+            intro = f"{got}\n\nKisi baaki payment se amount match nahi hua. Inme se koi hai? (Poora amount paid mark hoga.)"
+        lines = [f"{i}. {d.text()}" for i, d in enumerate(choices[:3], 1)]
+        more = "\n\nYahan nahi hai? 'Patil ka paisa aa gaya' likhiye." if len(choices) > 3 else ""
+        await self.wa.send_buttons(
+            c.wa_phone, intro + "\n" + "\n".join(lines) + more,
+            [(d.button_id, f"{i}. {d.who}"[:20]) for i, d in enumerate(choices[:3], 1)],
         )
 
     async def _mark_invoice_paid(self, db: Session, c: Contractor, ref: str) -> None:

@@ -98,3 +98,16 @@ class BillReplyDecision(BaseModel):
         description="When intent is 'edit': the FULL updated bill with the change applied. Otherwise null."
     )
     reply_text: str | None = Field(description="Short Hinglish reply when intent is 'other', else null")
+
+
+class PaymentProof(BaseModel):
+    """What a UPI payment screenshot or bank SMS says. Also built by payments/upi_sms.py for forwarded SMS.
+    Used only to suggest which due was paid: the contractor confirms with a tap."""
+
+    is_payment_received: bool = Field(
+        description="True if money came IN to the phone owner's account (received / credited). False if they "
+                    "paid or sent money, or it is not a payment confirmation at all.")
+    amount: str | None = Field(description="Amount in rupees exactly as shown, e.g. '12,347.00'. Null if unreadable.")
+    payer_name: str | None = Field(description="Who paid (name or UPI ID), as shown. Null if not shown.")
+    upi_ref: str | None = Field(description="UPI reference / UTR / transaction ID, as shown. Null if not shown.")
+    note: str | None = Field(description="The payment's note or message (e.g. 'Quote Q/26-27/0007'), as shown.")

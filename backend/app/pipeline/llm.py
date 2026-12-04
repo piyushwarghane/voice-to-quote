@@ -10,7 +10,7 @@ from typing import Protocol
 import anthropic
 
 from app.config import settings
-from app.pipeline.schemas import BillReplyDecision, Extraction, PaperBill, ReplyDecision
+from app.pipeline.schemas import BillReplyDecision, Extraction, PaperBill, PaymentProof, ReplyDecision
 
 log = logging.getLogger(__name__)
 
@@ -90,6 +90,17 @@ Never invent values that were not said.
 """
 
 
+PAYMENT_SYSTEM = """You read a screenshot that an Indian contractor forwarded to show a customer's payment:
+a UPI app (PhonePe, Google Pay, Paytm, BHIM, a bank app) or a bank SMS. Report what it shows.
+
+- is_payment_received: true only if money came IN to the phone owner (e.g. "Received from", "Credited",
+  "Money received", "+ ₹"). "Paid to", "Sent to", "Debited", a failed or pending payment, or anything that
+  is not a payment confirmation: false.
+- Copy the amount, payer, UPI reference / UTR / transaction ID and note exactly as shown. Never guess a
+  value that isn't visible; use null.
+"""
+
+
 class LLM(Protocol):
     async def extract(self, transcript: str, images: list[tuple[bytes, str]], rate_card_names: list[str]) -> Extraction:
         """`images` are (bytes, mime) pairs."""
@@ -102,6 +113,10 @@ class LLM(Protocol):
         ...
 
     async def interpret_bill_reply(self, bill: dict, lines_summary: str, questions: list[str], reply: str) -> BillReplyDecision: ...
+
+    async def read_payment(self, images: list[tuple[bytes, str]]) -> PaymentProof:
+        """A UPI payment screenshot: (bytes, mime) pairs."""
+        ...
 
 
 NL = "\n"
@@ -208,5 +223,13 @@ class ClaudeLLM:
             system=BILL_REPLY_SYSTEM,
             content=[{"type": "text", "text": text}],
             fmt=BillReplyDecision,
+            effort="low",
+        )
+
+    async def read_payment(self, images: list[tuple[bytes, str]]) -> PaymentProof:
+        content: list[dict] = [_image_block(data, mime) for data, mime in images]
+        content.append({"type": "text", "text": "The contractor says this shows a customer's payment."})
+        return await self._parse(
+            model=settings.anthropic_reply_model, system=PAYMENT_SYSTEM, content=content, fmt=PaymentProof,
             effort="low",
         )

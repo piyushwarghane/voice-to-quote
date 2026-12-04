@@ -78,6 +78,14 @@ class FakeLLM:
         self.extraction = extraction
         self.replies = replies or []
         self.extract_calls = []
+        self.payment = None  # PaymentProof to return from read_payment, or an Exception to raise
+        self.payment_calls = []
+
+    async def read_payment(self, images):
+        self.payment_calls.append(images)
+        if isinstance(self.payment, Exception):
+            raise self.payment
+        return self.payment
 
     async def extract(self, transcript, images, rate_card_names):
         self.extract_calls.append((transcript, images))
