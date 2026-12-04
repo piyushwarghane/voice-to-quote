@@ -46,6 +46,7 @@ Files: `docker-compose.prod.yml`, `deploy/Caddyfile`, `deploy/backup.sh`, `.env.
 | 2026-12-05 | `77c01b5` | Read-back per-piece sizes and unit conversions; fewer, complete questions (extraction prompt + matcher lists up to 4 choices) | rebuilt `app`; health ok |
 | 2026-12-05 | `296d90a` | Pay page: QR scales instead of cropping; above ₹1 lakh no fixed UPI amount + pay-in-parts note | rebuilt `app`; health ok; live pay page checked |
 | 2026-12-05 | `d924d2e` | Pay page leads with the QR (Download QR `/pay/{token}/qr.png`, Copy UPI ID); business UPI ID tip in signup + Settings | rebuilt `app` + `dashboard`; health ok; qr.png 200 |
+| 2026-12-05 | `9d287ca` | Customer-sent payment proof → contractor taps → customer gets receipt + balance; migration 0010; templates `payment_proof` + `payment_received` submitted (PENDING) | rebuilt `app`; health ok; DB at 0010 |
 | 2026-12-04 | `f4809ff` | Part payments: payment rows, remaining amounts, one receipt per payment (migration `0007` ran on startup) | rebuilt `app`, `dashboard` |
 | 2026-12-04 | `5d0f212` | UPI-only payments: forwarded bank SMS / UPI screenshot matched to dues, tap to mark paid | rebuilt `app` |
 | 2026-12-04 | `7539aa9` | GST receipt vouchers for advances (migration `0006` ran on startup) | rebuilt `app`, `dashboard` |
