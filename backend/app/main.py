@@ -30,7 +30,7 @@ from app.metrics import pilot_metrics
 from app.models import Contractor, InboundMessage, Milestone, Quote, RateItem, ReceiptVoucher
 from app.observability import init_observability
 from app.pdf.render import pdf_filename
-from app.payments.upi import qr_svg, upi_uri, valid_vpa
+from app.payments.upi import UPI_LIMIT, over_upi_limit, qr_svg, upi_uri, valid_vpa
 from app.pipeline.words import inr
 from app.ratecard import RateCardError, parse_rate_card_csv
 from app.storage import get_storage
@@ -222,6 +222,7 @@ background:linear-gradient(180deg,rgba(30,215,96,.25),transparent)}
 code{background:var(--surface-2);padding:2px 8px;border-radius:999px;font-size:13px}
 .pay .pdf{color:var(--ink);font-weight:700}
 .closed{font-size:18px;font-weight:800;margin:22px 0 6px}
+.limit{background:var(--warn-bg);color:var(--warn);border-radius:12px;padding:12px 14px;margin:20px 0 0;font-size:14px;font-weight:600;text-align:left}
 details.decline{margin-top:22px;text-align:left;border-top:1px solid var(--line);padding-top:14px}
 details.decline summary{cursor:pointer;text-align:center;color:var(--muted);font-size:14px;font-weight:700;list-style:none}
 details.decline summary::-webkit-details-marker{display:none}
@@ -282,8 +283,13 @@ def pay_page(token: str):
             pay += _receipt_links(db, q)
         elif valid_vpa(c.upi_vpa):
             pay_note = _receipt_links(db, q)  # part payments already received
-            uri = upi_uri(c.upi_vpa, c.business_name, amount, f"{'Invoice' if invoice else 'Quote'} {q.number}")
-            pay = (f'<a class="btn green" href="{html.escape(uri)}">Pay with any UPI app</a>'
+            big = over_upi_limit(amount)  # a fixed amount above the UPI limit is refused by the apps
+            uri = upi_uri(c.upi_vpa, c.business_name, None if big else amount,
+                          f"{'Invoice' if invoice else 'Quote'} {q.number}")
+            split = (f'<p class="limit">₹{inr(amount).removesuffix(".00")} is more than the ₹{inr(UPI_LIMIT).removesuffix(".00")} UPI limit for one '
+                     f'payment. Please pay in parts (for example {_parts(amount)}): type each amount in your UPI app. '
+                     f'Every part is counted towards this {noun.lower()}.</p>') if big else ""
+            pay = (split + f'<a class="btn green" href="{html.escape(uri)}">Pay with any UPI app</a>'
                    f'<div class="qr">{qr_svg(uri)}</div>'
                    f'<p class="muted">Or scan with any UPI app. UPI ID: <code>{html.escape(c.upi_vpa)}</code></p>'
                    + pay_note)
@@ -296,6 +302,13 @@ def pay_page(token: str):
             label=html.escape(label), pay=pay, pdf=f"/q/{html.escape(token)}.pdf",
         )
         return document(title=f"Pay {c.business_name}", body=body, extra_css=PAY_CSS)
+
+
+def _parts(amount: Decimal) -> str:
+    """'₹1,00,000 + ₹1,00,000 + ₹29,200': whole ₹1 lakh parts, then the rest."""
+    full, rest = divmod(amount, UPI_LIMIT)
+    parts = [UPI_LIMIT] * int(full) + ([rest] if rest else [])
+    return " + ".join(f"₹{inr(p).removesuffix('.00')}" for p in parts)
 
 
 def _receipt_links(db, q: Quote) -> str:

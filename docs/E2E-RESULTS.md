@@ -19,7 +19,7 @@ How a case is checked: prod log, DB rows, PDFs. Time-based jobs are pulled forwa
 | S7 | Rate list PDF (`backend/samples/rate_card_home_interiors.pdf`) + "rate card banao" → 33 rows proposed (2 lump-sum skipped) → save | ✅ Pass | 2026-12-04, contractor 2: Claude read the PDF in 19 s; 33 rows saved, names, units and rates all exact; 2 lump-sum rows skipped as designed. Imported rows have no HSN (not printed on the PDF) and no aliases (not read from photos/PDFs): add aliases on the dashboard rate card if Hinglish names don't match |
 | S8 | Dashboard login with the new account (`login_otp` or text code) |  |  |
 | S9 | After deploy + backfill: dashboard rate card shows "Also:" suggestions on the 33 items (kapat, otta, devghar…); removing one and saving keeps it removed | ✅ Backfill done 2026-12-05 | 33/33 rows have suggestions in the DB; check the "Also:" chips and removal on the dashboard |
-| S10 | Voice note with Hinglish names ("do kapat 7 by 8, devghar, khidki 4 by 5") → matched rows or a "sliding ya hinged?" question, never a wrong row |  |  |
+| S10 | Voice note with Hinglish names ("do kapat 7 by 8, devghar, khidki 4 by 5") → matched rows or a "sliding ya hinged?" question, never a wrong row | ✅ Pass (2026-12-05, quote 2) | First run (quote 1) asked 7 questions incl. duplicates and the kapat list missed the wardrobe; read-back looked like 2 × 7 × 8. Fixed in 77c01b5. Retest: the first questions were overwritten by the correction, which answered exactly 4 things (kapat → hinged wardrobe, pooja + window in feet, ceiling plain); one voice correction cleared all; read-back "2 nos, har ek 7 × 8 ft / 2 × 56 sqft = 112 sqft"; total ₹2,29,200 |
 | S11 | A word not on the card ("chaukat"): answer with the card item → read-back says "📒 Yaad rakh liya"; next quote with that word matches directly |  |  |
 
 ### A1. Onboarding and basics (C)
@@ -54,7 +54,7 @@ How a case is checked: prod log, DB rows, PDFs. Time-based jobs are pulled forwa
 
 | ID | Case | Result | Notes |
 |---|---|---|---|
-| A19 | ✅ Confirm → PDF arrives: number `Q/26-27/000N`, date (IST), lines, total in words (lakh/crore), 15-day validity, payment schedule (40% advance / balance), contractor name; no address while unset. |  |  |
+| A19 | ✅ Confirm → PDF arrives: number `Q/26-27/000N`, date (IST), lines, total in words (lakh/crore), 15-day validity, payment schedule (40% advance / balance), contractor name; no address while unset. | ✅ Pass (2026-12-05) | Quote 2 → `Q/26-27/0001`; owner checked the PDF: per-piece sizes, total in words, valid 15 days; one full payment (no advance set) |
 | A20 | Hindi/Marathi (Devanagari) text in the PDF renders (Noto). |  |  |
 | A21 | Big quote (20+ lines, ₹10 lakh+) → PDF paginates, words correct. |  |  |
 | A22 | GST quote for C2: CGST/SGST split, GSTIN, HSN/SAC, place of supply; IGST for inter-state; rounding. |  |  |
@@ -64,22 +64,22 @@ How a case is checked: prod log, DB rows, PDFs. Time-based jobs are pulled forwa
 
 | ID | Case | Result | Notes |
 |---|---|---|---|
-| A24 | Send K's number as text (with/without +91, spaces) → stored as E.164; shared contact card also works. |  |  |
-| A25 | 📤 Send tap → K receives `quote_sent` template: PDF header + Accept / Question / Pay via UPI. |  |  |
-| A26 | Confirm without send → nothing reaches K (rule: only the `send:` tap sends). |  |  |
+| A24 | Send K's number as text (with/without +91, spaces) → stored as E.164; shared contact card also works. | ✅ Pass (typed number) | Stored as `919284889572`; contact card not tried yet |
+| A25 | 📤 Send tap → K receives `quote_sent` template: PDF header + Accept / Question / Pay via UPI. | ✅ Pass (2026-12-05) | `quote_sent` delivered to K, status `read` 14 s later |
+| A26 | Confirm without send → nothing reaches K (rule: only the `send:` tap sends). | ✅ Pass | Confirm (20:01) sent nothing; the only outbound row is the `send:` tap at 20:03 |
 | A27 | Send to a number not on WhatsApp → `send_failed` path, C told. |  |  |
-| A28 | Delivery statuses stored (sent/delivered/read) in `outbound_messages`. |  |  |
-| A29 | View ping to C when K opens/reads (inside C's 24 h window only). |  |  |
+| A28 | Delivery statuses stored (sent/delivered/read) in `outbound_messages`. | ✅ Pass | `outbound_messages` 1 → `read` |
+| A29 | View ping to C when K opens/reads (inside C's 24 h window only). | ✅ Pass | Quote went `sent` → `viewed`; owner got "customer ne dekha" |
 
 ### A5. Customer actions (K)
 
 | ID | Case | Result | Notes |
 |---|---|---|---|
 | A30 | Question button → K types a question → C gets it (free text inside window, `customer_message` template outside). |  |  |
-| A31 | Accept → C gets "accepted"; quote `accepted`; milestones frozen; nudges stop. |  |  |
+| A31 | Accept → C gets "accepted"; quote `accepted`; milestones frozen; nudges stop. | ✅ Pass (2026-12-05) | Owner got "customer has accepted" |
 | A32 | Accept tapped twice → idempotent. |  |  |
 | A33 | Another number tapping a forwarded template's button → rejected (only the sent-to number may act). |  |  |
-| A34 | Pay via UPI → `/pay/{token}`: amount = milestone 1 (₹18,400), payee VPA/name, QR, upi:// button opens GPay/PhonePe (stop before paying), light/dark mode. |  |  |
+| A34 | Pay via UPI → `/pay/{token}`: amount = milestone 1 (₹18,400), payee VPA/name, QR, upi:// button opens GPay/PhonePe (stop before paying), light/dark mode. | ❌ Fail → fixed locally | QR cropped: segno SVG had fixed width/height and no viewBox, CSS shrank it to 200 px so only the top-left corner showed (unscannable). Fix: `omitsize=True`. Also ₹2,29,200 is above the usual ₹1 lakh UPI limit per payment |
 | A35 | Pay page "Download quotation" `/q/{token}.pdf` works; wrong token → 404. |  |  |
 | A36 | "Not interested?" on the pay page with a reason → quote `rejected`, C told, K not messaged again. |  |  |
 | A37 | K sends free text later (outside any button) → routed to C. |  |  |

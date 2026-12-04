@@ -419,6 +419,7 @@ async def test_pay_page_and_pdf_link(contractor):
         r = client.get(f"/pay/{token}")
         assert r.status_code == 200
         assert "upi://pay?pa=test@upi" in r.text and "am=12347.00" in r.text and "<svg" in r.text
+        assert '<svg viewBox="0 0 ' in r.text  # scales to the CSS size; a fixed width/height gets cropped
         r = client.get(f"/q/{token}.pdf")
         assert r.status_code == 200 and r.content.startswith(b"%PDF")
         assert client.get("/pay/nope").status_code == 404
@@ -486,3 +487,21 @@ async def test_pdf_renders_devanagari_and_rupee(contractor):
     pdf = wa.sent[-1][1].data
     fonts = set(re.findall(rb"/BaseFont /[A-Z]+\+(\w+)", pdf))
     assert {b"NotoSans", b"NotoSansDevanagari"} <= fonts
+
+
+async def test_pay_page_above_the_upi_limit_asks_for_parts(contractor, monkeypatch):
+    """A fixed amount above the UPI limit is refused by the apps: no amount in the link, pay in parts."""
+    from decimal import Decimal
+    from app import main
+    from app.payments import upi
+
+    monkeypatch.setattr(upi, "UPI_LIMIT", Decimal("5000"))  # the advance here is ₹12,347
+    monkeypatch.setattr(main, "UPI_LIMIT", Decimal("5000"))
+    wa, convo, qid = await _confirmed_with_phone(advance="40")
+    token = _quote(qid).public_token
+    main.app.state.conversation = convo
+    with TestClient(main.app) as client:
+        r = client.get(f"/pay/{token}")
+    assert r.status_code == 200
+    assert "upi://pay?pa=test@upi" in r.text and "am=" not in r.text
+    assert "₹12,347" in r.text and "pay in parts" in r.text and "₹5,000 + ₹5,000 + ₹2,347" in r.text

@@ -380,3 +380,19 @@ def test_readback_shows_per_piece_size_for_several_pieces():
     no_size = {"description": "False ceiling", "dims": None, "count": None, "qty": "200", "uom": "sqft",
                "rate": "95.00", "amount": "19000.00"}
     assert line_text(4, no_size) == "4. False ceiling\n   200 sqft × ₹95.00 = ₹19,000.00"
+
+
+def test_upi_link_leaves_the_amount_out_only_when_asked():
+    from decimal import Decimal
+    from app.payments.upi import over_upi_limit, upi_uri
+    assert "am=50000.00" in upi_uri("a@okaxis", "Biz", Decimal("50000"), "Quote Q/1")
+    no_amt = upi_uri("a@okaxis", "Biz", None, "Quote Q/1")
+    assert "am=" not in no_amt and no_amt.startswith("upi://pay?pa=a@okaxis&pn=Biz&cu=INR&tn=")
+    assert not over_upi_limit(Decimal("100000")) and over_upi_limit(Decimal("100000.01"))
+
+
+def test_pay_parts_split_into_one_lakh_pieces():
+    from decimal import Decimal
+    from app.main import _parts
+    assert _parts(Decimal("229200.00")) == "₹1,00,000 + ₹1,00,000 + ₹29,200"
+    assert _parts(Decimal("200000")) == "₹1,00,000 + ₹1,00,000"
