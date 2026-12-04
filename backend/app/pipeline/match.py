@@ -6,8 +6,10 @@ from rapidfuzz import fuzz
 
 from app.models import RateItem
 from app.pipeline.schemas import ExtractedItem
+from app.pipeline.words import inr
 
 AMBIGUITY_GAP = 4.0  # if the top two candidates are this close, ask which one
+MAX_CHOICES = 4  # rows listed in a "which one?" question
 
 
 @dataclass
@@ -48,26 +50,29 @@ def match_item(item: ExtractedItem, rate_card: list[RateItem], threshold: float)
     if item.material:
         queries.append(f"{item.material} {item.description}".lower())
 
+    # Ties on the fuzzy score are ordered by how closely the whole word matches a name ("kapat" = "kapat"
+    # before "kapat" inside "varcha kapat"), so the likeliest rows lead the "which one?" question.
     scored = sorted(
-        ((max(_score(q, r) for q in queries), r) for r in rate_card),
-        key=lambda t: t[0],
+        ((max(_score(q, r) for q in queries), _closeness(said, r), r) for r in rate_card),
+        key=lambda t: (t[0], t[1]),
         reverse=True,
     )
-    best_score, best = scored[0]
+    best_score, _, best = scored[0]
 
     if best_score < threshold:
         return MatchResult(
             None, best_score, f"'{item.description}' aapke rate card mein nahi mila. Iska rate (per unit) kya hai?"
         )
 
-    if len(scored) > 1:
-        second_score, second = scored[1]
-        if second_score >= threshold and best_score - second_score < AMBIGUITY_GAP and second.name != best.name:
-            return MatchResult(
-                None,
-                best_score,
-                f"'{item.description}' — '{best.name}' (₹{best.rate}/{best.uom}) ya "
-                f"'{second.name}' (₹{second.rate}/{second.uom})?",
-            )
+    close = [r for s, _, r in scored if s >= threshold and best_score - s < AMBIGUITY_GAP]
+    names = list(dict.fromkeys(r.name for r in close))
+    if len(names) > 1:
+        shown = [next(r for r in close if r.name == n) for n in names[:MAX_CHOICES]]
+        options = [f"'{r.name}' (₹{inr(r.rate)}/{r.uom})" for r in shown]
+        return MatchResult(None, best_score, f"'{item.description}' — {', '.join(options[:-1])} ya {options[-1]}?")
 
     return MatchResult(best, best_score, None)
+
+
+def _closeness(said: str, r: RateItem) -> float:
+    return max(fuzz.ratio(said, _norm(n)) for n in r.match_names())

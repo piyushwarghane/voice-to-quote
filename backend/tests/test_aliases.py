@@ -220,3 +220,18 @@ def test_exact_name_or_own_alias_beats_short_suggestions(rate_card):
     assert m.item is by["Modular kitchen wall unit (BWP ply)"]
     m = match_item(item(raw_text="x", description="kitchen wall"), rate_card, 80)  # only suggestions: ask
     assert m.item is None and m.question
+
+
+def test_which_one_question_lists_every_close_row_exact_words_first(rate_card):
+    """Four rows tie on 'kapat': the question must not drop the wardrobe just because it comes later."""
+    by = {r.name: r for r in rate_card}
+    by["Modular kitchen base unit (BWP ply)"].auto_aliases = "khalcha kapat"
+    by["Modular kitchen wall unit (BWP ply)"].auto_aliases = "varcha kapat"
+    by["UPVC casement window"].auto_aliases = "kapat khidki"
+    by[WARDROBE].auto_aliases = "kapat"
+    m = match_item(item(raw_text="x", description="kapat"), rate_card, 80)
+    assert m.item is None
+    assert m.question.startswith(f"'kapat' — '{WARDROBE}' (₹")  # the exact word leads
+    for name in ("Modular kitchen base unit (BWP ply)", "Modular kitchen wall unit (BWP ply)", "UPVC casement window"):
+        assert f"'{name}'" in m.question
+    assert m.question.count("' (₹") == 4 and m.question.count(" ya ") == 1

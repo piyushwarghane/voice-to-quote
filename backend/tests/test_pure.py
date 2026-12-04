@@ -364,3 +364,19 @@ def test_create_templates_only_selects_named_templates():
     # login_otp alone needs no sample-PDF upload; quote_sent does.
     assert not _has_document_header(by_name["login_otp"])
     assert _has_document_header(by_name["quote_sent"])
+
+
+def test_readback_shows_per_piece_size_for_several_pieces():
+    """'2 kapat 7 by 8' = two pieces of 56 sqft each, never read as 2 × 7 × 8."""
+    from app.readback import line_text
+    two = {"description": "Hinged wardrobe", "dims": {"length": 7.0, "width": 8.0, "height": None, "unit": "ft"},
+           "count": 2.0, "qty": "112.00", "uom": "sqft", "rate": "1400.00", "amount": "156800.00"}
+    assert line_text(1, two) == ("1. Hinged wardrobe — 2 nos, har ek 7 × 8 ft\n"
+                                 "   2 × 56 sqft = 112 sqft × ₹1,400.00 = ₹1,56,800.00")
+    one = {**two, "count": 1.0, "qty": "56.00", "amount": "78400.00"}
+    assert line_text(1, one) == "1. Hinged wardrobe — 7 × 8 ft\n   56 sqft × ₹1,400.00 = ₹78,400.00"
+    doors = {**two, "count": 3.0, "qty": "3", "uom": "nos", "rate": "18000.00", "amount": "54000.00"}
+    assert line_text(1, doors) == "1. Hinged wardrobe — 3 nos, har ek 7 × 8 ft\n   3 nos × ₹18,000.00 = ₹54,000.00"
+    no_size = {"description": "False ceiling", "dims": None, "count": None, "qty": "200", "uom": "sqft",
+               "rate": "95.00", "amount": "19000.00"}
+    assert line_text(4, no_size) == "4. False ceiling\n   200 sqft × ₹95.00 = ₹19,000.00"

@@ -28,9 +28,15 @@ Rules:
 - Keep dimensions in the unit spoken; if no unit was said, leave dims.unit null.
 - Photos are context (count items, read tape measurements). If a photo conflicts with what was said,
   keep the spoken value and add a question to `ambiguities`.
-- If something is unclear (which material, how many, which room), add a short Hinglish question
-  to `ambiguities` instead of guessing.
+- If something is unclear (how many, which room, a conflicting photo), add a short Hinglish question
+  to `ambiguities` instead of guessing. Ask each thing once, and only what the steps below won't ask:
+  - Never ask about a missing size unit (ft or metre), a missing size, or an item missing from the rate
+    card: the pricing step asks those itself.
+  - Never ask about an item you matched to a rate-card name: choosing it means you are sure.
 - When an item clearly is one of the contractor's rate-card items, use that exact name as `description`.
+  When it could be two or more rate-card items (e.g. "kapat" = hinged or sliding wardrobe, "false ceiling" =
+  plain or cove), write the spoken words as `description` instead of picking one, and add no question:
+  the pricing step asks "which one?" with both prices.
 - `site_state`: the Indian state the site is in, only if said or obvious from the place named; else null.
 """
 

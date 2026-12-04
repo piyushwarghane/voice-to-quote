@@ -116,7 +116,8 @@ def render_quote_pdf(contractor: Contractor, quote: Quote, totals: Totals, extra
         desc = ln["description"]
         size = dims_text(ln.get("dims"))
         if size:
-            desc += f" [{(fmt_qty(ln['count']) + ' x ') if ln.get('count') else ''}{size}]"
+            several = ln.get("count") and Decimal(str(ln["count"])) != 1
+            desc += f" [{fmt_qty(ln['count'])} nos, {size} each]" if several else f" [{size}]"
         cells = [
             (str(i + 1), "C"), (desc, "L"), (ln.get("hsn_sac") or "", "C"), (fmt_qty(ln["qty"]), "R"),
             (ln["uom"], "C"), (inr(ln["rate"]), "R"), (fmt_qty(ln["gst_rate"]), "C"), (inr(ln["amount"]), "R"),

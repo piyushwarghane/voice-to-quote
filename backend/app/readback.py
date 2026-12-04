@@ -3,6 +3,7 @@
 from decimal import Decimal
 
 from app.pipeline.gst import Totals
+from app.pipeline.units import AREA_UOMS, LENGTH_UOMS, TO_METRE, q2
 from app.pipeline.words import inr
 
 
@@ -17,15 +18,52 @@ def dims_text(dims: dict | None) -> str:
     return " × ".join(parts) + (f" {dims['unit']}" if dims.get("unit") else "")
 
 
+COUNTED_UOMS = {"nos", "point", "lumpsum"}  # the quantity is the count itself: no per-piece area to show
+METRIC = {"mm", "cm", "m"}
+
+
+def spoken_measure(ln: dict) -> tuple[Decimal, str] | None:
+    """Area (or length) of ONE piece in the measuring system the contractor spoke: sqm/rmt for mm, cm and
+    metres; sqft/rft for feet and inches. None when there is no full size or the unit is count-based."""
+    d, uom = ln.get("dims") or {}, ln.get("uom")
+    unit = d.get("unit")
+    if unit not in TO_METRE or uom in COUNTED_UOMS or not d.get("length"):
+        return None
+    metric = unit in METRIC
+    f = Decimal(str(TO_METRE[unit])) / (Decimal(1) if metric else Decimal(str(TO_METRE["ft"])))
+    if uom in AREA_UOMS:
+        if not d.get("width"):
+            return None
+        return q2(Decimal(str(d["length"])) * f * Decimal(str(d["width"])) * f), "sqm" if metric else "sqft"
+    if uom in LENGTH_UOMS:
+        return q2(Decimal(str(d["length"])) * f), "rmt" if metric else "rft"
+    return None
+
+
 def line_text(i: int, ln: dict) -> str:
+    """Several pieces show their own size and area, so '2 kapat 7 by 8' never reads as 2 × 7 × 8:
+    '2 nos, har ek 7 × 8 ft' / '2 × 56 sqft = 112 sqft × ₹1,400 = …'. A size said in another system than the
+    rate card's unit shows the conversion: '3 × 1.8 sqm = 5.4 sqm = 58.13 sqft × ₹450 = …'."""
     head = f"{i}. {ln['description']}"
     size = dims_text(ln.get("dims"))
+    count = ln.get("count")
+    several = bool(count) and Decimal(str(count)) != 1
     if size:
-        count = f"{fmt_qty(ln['count'])} × " if ln.get("count") else ""
-        head += f" — {count}{size}"
+        head += f" — {fmt_qty(count)} nos, har ek {size}" if several else f" — {size}"
     if ln.get("amount") is None:
         return f"{head}\n   ❓ {ln.get('problem') or 'rate/qty missing'}"
-    return f"{head}\n   {fmt_qty(ln['qty'])} {ln['uom']} × ₹{inr(ln['rate'])} = ₹{inr(ln['amount'])}"
+    qty = f"{fmt_qty(ln['qty'])} {ln['uom']}"
+    spoken = spoken_measure(ln)
+    if spoken is not None:
+        each, unit = spoken
+        steps = [f"{fmt_qty(count)} × {fmt_qty(each)} {unit}"] if several else []
+        if several or unit != ln["uom"]:
+            steps.append(f"{fmt_qty(q2(each * Decimal(str(count))))} {unit}" if several else f"{fmt_qty(each)} {unit}")
+        if unit != ln["uom"]:
+            steps.append(qty)
+        if len(steps) > 1:
+            qty = " = ".join(steps)
+    return f"{head}\n   {qty} × ₹{inr(ln['rate'])} = ₹{inr(ln['amount'])}"
 
 
 def build_readback(
