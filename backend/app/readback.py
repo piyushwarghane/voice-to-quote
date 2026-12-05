@@ -79,7 +79,7 @@ def build_readback(
             out.append(f"IGST ({site_state or 'dusra state'}): ₹{inr(totals.igst)}")
         else:
             out.append(f"CGST + SGST: ₹{inr(totals.cgst + totals.sgst)}")
-    else:
+    elif totals.doc_type == "bill_of_supply":
         out.append("(Bill of supply — GST nahi lagega)")
     out.append(f"*Total: ₹{inr(totals.grand_total)}*")
     if notes:

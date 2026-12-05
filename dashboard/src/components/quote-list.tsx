@@ -40,7 +40,7 @@ export function QuoteList({ items }: { items: QuoteRow[] }) {
                 <StatusBadge status={q.status} className="hidden sm:inline-flex" />
               </div>
               <p className="mt-0.5 truncate text-[13px] text-muted-foreground">
-                {q.kind === "invoice" ? "Invoice" : "Quote"} {q.number ?? "(draft)"} · {date(q.sent_at ?? q.created_at)}
+                {q.kind === "invoice" ? "Invoice" : q.kind === "estimate" ? "Estimate" : "Quote"} {q.number ?? "(draft)"} · {date(q.sent_at ?? q.created_at)}
                 {q.open_questions > 0 && ` · ${q.open_questions} question${q.open_questions > 1 ? "s" : ""} open`}
               </p>
             </div>

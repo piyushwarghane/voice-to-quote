@@ -276,3 +276,35 @@ def milestone_score(text: str, name: str, aliases: list[str], customer_names: li
         return 0.0
     labels = [name, *aliases]
     return max((fuzz.partial_ratio(lbl.lower(), core) for lbl in labels if len(lbl) >= 3), default=0.0)
+
+
+# ---------- Estimates (no GST shown) and turning one into a quotation ----------
+ESTIMATE_RE = re.compile(
+    r"\b(estimate|estimet|estimation|anuman|andaz[ae]?)\b"
+    r"|\b(bina|binaa|without|no)\s+gst\b|\bgst\s+(nahi|nahin|mat|na|nako|hata\w*|chhod\w*|nikal\w*)\b", re.I)
+WITH_GST_RE = re.compile(r"\bgst\s+(ke\s+saath|ke\s+sath|laga\w*|add\w*|jod\w*|chahiye|daal\w*)|\bwith\s+gst\b", re.I)
+MAKE_QUOTATION_RE = re.compile(r"\b(quotation|quote|kotation|qoutation|kotesan)\s*(bana\w*|bhej\w*|kar\w*|chahiye)", re.I)
+SHORT_WORDS = 10
+
+
+def wants_estimate(text: str | None) -> bool:
+    """A voice note / message asking for a plain estimate ("estimate banao", "bina GST")."""
+    return bool(ESTIMATE_RE.search(text or ""))
+
+
+def gst_switch(text: str | None) -> str | None:
+    """A short reply to an open draft that switches it: "estimate" (no GST) or "quote" (with GST)."""
+    t = text or ""
+    if len(t.split()) > SHORT_WORDS or any(ch.isdigit() for ch in t):  # sizes / prices: an edit, not a switch
+        return None
+    if WITH_GST_RE.search(t):
+        return "quote"
+    if ESTIMATE_RE.search(t):
+        return "estimate"
+    return None
+
+
+def is_make_quotation(text: str | None) -> bool:
+    """"Patil ka quotation banao": a short message (a job description with items is a new quote, not this)."""
+    t = text or ""
+    return len(t.split()) <= SHORT_WORDS and bool(MAKE_QUOTATION_RE.search(t))

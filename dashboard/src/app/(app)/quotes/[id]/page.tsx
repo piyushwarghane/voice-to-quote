@@ -56,7 +56,7 @@ function QuoteDetail() {
   if (error) return <ErrorNote error={error} />;
   if (!q) return <LoadingRows rows={6} />;
 
-  const noun = q.kind === "invoice" ? "Invoice" : "Quote";
+  const noun = q.kind === "invoice" ? "Invoice" : q.kind === "estimate" ? "Estimate" : "Quote";
   const t = q.totals;
   const timeline = [
     { label: "Made", at: q.created_at },

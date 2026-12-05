@@ -14,6 +14,7 @@ const KINDS = [
   { value: "", label: "All" },
   { value: "quote", label: "Quotes" },
   { value: "invoice", label: "Invoices" },
+  { value: "estimate", label: "Estimates" },
 ];
 
 const STATUSES = [

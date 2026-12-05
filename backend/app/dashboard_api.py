@@ -343,7 +343,7 @@ def _total(q: Quote, c: Contractor) -> Decimal | None:
     if q.grand_total is not None:
         return q.grand_total
     if any(ln.get("amount") is not None for ln in q.lines or []):  # drafts: what the read-back shows
-        return compute_totals(q.lines, c.state_code, q.site_state_code, c.gst_scheme).grand_total
+        return compute_totals(q.lines, c.state_code, q.site_state_code, "estimate" if q.kind == "estimate" else c.gst_scheme).grand_total
     return None
 
 
@@ -361,7 +361,7 @@ def list_quotes(kind: str | None = None, status: str | None = None, q: str | Non
     with SessionLocal() as db:
         c = _db_contractor(db, cid)
         stmt = select(Quote).where(Quote.contractor_id == cid, Quote.status != "draft")
-        if kind in ("quote", "invoice"):
+        if kind in ("quote", "invoice", "estimate"):
             stmt = stmt.where(Quote.kind == kind)
         if status == "open":  # still with the customer
             stmt = stmt.where(Quote.status.in_(("sent", "viewed")))
@@ -401,7 +401,7 @@ def get_quote(qid: int, cid: int = Depends(auth.current_contractor_id)):
     with SessionLocal() as db:
         c = _db_contractor(db, cid)
         q = _owned_quote(db, cid, qid)
-        t = compute_totals(q.lines or [], c.state_code, q.site_state_code, c.gst_scheme)
+        t = compute_totals(q.lines or [], c.state_code, q.site_state_code, "estimate" if q.kind == "estimate" else c.gst_scheme)
         parent = None
         if q.kind == "invoice" and (ms := db.scalar(select(Milestone).where(Milestone.invoice_id == q.id))):
             pq = db.get(Quote, ms.quote_id)

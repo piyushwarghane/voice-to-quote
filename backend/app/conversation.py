@@ -63,7 +63,8 @@ from app.models import (Contractor, CustomerProof, InboundMessage, Job, Mileston
 from app.payments.upi import payable_amount, valid_vpa
 from app.pdf.render import pdf_filename, render_quote_pdf
 from app.pipeline.bill import clean_gstin, invoice_field_questions, price_bill, valid_gstin
-from app.pipeline.followups import (MATCH_SCORE, business_hours, contractor_schedule, is_greeting, is_paid, is_payment_claim,
+from app.pipeline.followups import (MATCH_SCORE, business_hours, contractor_schedule, gst_switch, is_greeting,
+                                    is_make_quotation, is_paid, is_payment_claim, wants_estimate,
                                     is_rejection, spoken_amount,
                                     is_status, is_trigger, milestone_score, names_customer, pct_text, split_schedule)
 from app.pipeline.gst import compute_totals, financial_year
@@ -142,7 +143,12 @@ def _rupees(amount) -> str:
 
 
 def _noun(quote: Quote) -> str:
-    return "Invoice" if quote.kind == "invoice" else "Quote"
+    return {"invoice": "Invoice", "estimate": "Estimate"}.get(quote.kind, "Quote")
+
+
+def _scheme(c: Contractor, quote: Quote) -> str:
+    """The GST treatment of this document: an estimate shows no GST, whatever the contractor's scheme."""
+    return "estimate" if quote.kind == "estimate" else c.gst_scheme
 
 
 def amount_due(db: Session, quote: Quote, c: Contractor) -> tuple[Decimal, str, bool]:
@@ -365,10 +371,15 @@ class Conversation:
                 return
             if is_rejection(text) and await self._on_reject_text(db, c, text):
                 return
+            if is_make_quotation(text) and await self._on_make_quotation_text(db, c, text):
+                return
             if is_trigger(text) and await self._on_milestone_text(db, c, text):
                 return
         if open_quote is None and (phone := looks_like_phone_only(text)):
             await self._on_phone(db, c, phone)
+            return
+        if open_quote and open_quote.kind in ("quote", "estimate") and (to := gst_switch(text)) and to != open_quote.kind:
+            await self._switch_kind(db, c, open_quote, to)  # "bina GST" / "GST ke saath" on the read-back
             return
         if open_quote and not NEW_QUOTE_RE.match(text):
             await self._on_reply(db, c, open_quote, text)
@@ -387,7 +398,8 @@ class Conversation:
             await self.wa.send_text(c.wa_phone, f"📇 Customer number save kiya: +{phone}")
             return
         quote = db.scalar(
-            select(Quote).where(Quote.contractor_id == c.id, Quote.status == "confirmed").order_by(Quote.id.desc()).limit(1)
+            select(Quote).where(Quote.contractor_id == c.id, Quote.status == "confirmed", Quote.kind != "estimate")
+            .order_by(Quote.id.desc()).limit(1)
         )
         if quote is None:
             await self.wa.send_text(c.wa_phone, "Number mila, lekin bhejne ke liye koi taiyaar quote nahi hai.")
@@ -401,7 +413,8 @@ class Conversation:
         media = self._pending_media(db, c)
         images = [(await self.storage.get(m.storage_key), m.mime) for m in media]
         extraction = await self.llm.extract(text, images, [aliases.card_label(r) for r in c.rate_items])
-        quote = Quote(contractor_id=c.id, status="awaiting_confirm", transcript=text)
+        kind = "estimate" if wants_estimate(text) else "quote"
+        quote = Quote(contractor_id=c.id, kind=kind, status="awaiting_confirm", transcript=text)
         db.add(quote)
         db.flush()
         for m in media:
@@ -452,6 +465,15 @@ class Conversation:
         if action == "ms":
             await self._start_milestone_invoice(db, c, qid)
             return
+        if action in ("est", "gstq", "toq"):
+            q = db.get(Quote, int(qid)) if qid.isdigit() else None
+            if q is None or q.contractor_id != c.id:
+                await self.wa.send_text(c.wa_phone, "Yeh draft ab active nahi hai.")
+            elif action == "toq":
+                await self._estimate_to_quote(db, c, q)
+            else:
+                await self._switch_kind(db, c, q, "estimate" if action == "est" else "quote")
+            return
         if action == "paid":
             await self._mark_invoice_paid(db, c, qid)
             return
@@ -487,7 +509,10 @@ class Conversation:
                 db.commit()
                 await self.wa.send_text(c.wa_phone, f"❌ {_noun(quote)} cancel kar diya.")
         elif action == "send":
-            if quote.status == "confirmed":
+            if quote.kind == "estimate":
+                await self.wa.send_text(c.wa_phone, "📝 Estimate customer ko seedha nahi jaata: PDF khud forward kijiye. "
+                                                    "Customer maan jaaye toh *📋 Quotation banao* dabaiye.")
+            elif quote.status == "confirmed":
                 await self._send_to_customer(db, c, quote)
             elif quote.status in SENT_STATES:
                 await self.wa.send_text(c.wa_phone, f"{_noun(quote)} {quote.number} pehle hi customer ko bhej diya gaya hai.")
@@ -872,20 +897,81 @@ class Conversation:
         quote.readbacks = (quote.readbacks or 0) + 1
         db.commit()
 
-        totals = compute_totals(lines, c.state_code, quote.site_state_code, c.gst_scheme)
-        body = build_readback(quote.customer_name, lines, questions, totals, state_name(quote.site_state_code))
+        body = self._readback_body(c, quote)
         if learned:
             body += "\n\n📒 Yaad rakh liya: " + ", ".join(f"'{w}' = {r.name}" for w, r in learned)
         await self._send_readback(c, quote, body)
 
+    def _readback_body(self, c: Contractor, quote: Quote, head: str = "") -> str:
+        totals = compute_totals(quote.lines, c.state_code, quote.site_state_code, _scheme(c, quote))
+        body = build_readback(quote.customer_name, quote.lines, quote.questions, totals, state_name(quote.site_state_code))
+        if quote.kind == "estimate":
+            head = head or "📝 *Estimate* (bina GST, sirf rate aur total)"
+        return f"{head}\n{body}" if head else body
+
     async def _send_readback(self, c: Contractor, quote: Quote, body: str) -> None:
-        """Open questions: plain text (nothing to confirm yet). Otherwise ✅ / ❌ buttons."""
+        """Open questions: plain text (nothing to confirm yet). Otherwise ✅ / ❌ buttons, plus the switch between
+        a quotation with GST and a plain estimate (only where it changes something: GST-registered, or already
+        an estimate)."""
         if quote.questions:
             await self.wa.send_text(c.wa_phone, body)
-        else:
-            await self.wa.send_buttons(
-                c.wa_phone, body, [(f"confirm:{quote.id}", "✅ Sahi hai"), (f"cancel:{quote.id}", "❌ Cancel")]
-            )
+            return
+        buttons = [(f"confirm:{quote.id}", "✅ Sahi hai"), (f"cancel:{quote.id}", "❌ Cancel")]
+        if quote.kind == "estimate":
+            buttons.append((f"gstq:{quote.id}", "🧾 GST ke saath"))
+        elif quote.kind == "quote" and c.gst_scheme == "regular":
+            buttons.append((f"est:{quote.id}", "📝 Estimate (no GST)"))
+        await self.wa.send_buttons(c.wa_phone, body, buttons)
+
+    async def _switch_kind(self, db: Session, c: Contractor, quote: Quote, kind: str) -> None:
+        """An open draft becomes a plain estimate ("est") or a quotation with GST ("gstq")."""
+        if quote.status != "awaiting_confirm" or quote.kind not in ("quote", "estimate"):
+            await self.wa.send_text(c.wa_phone, "Yeh draft ab active nahi hai.")
+            return
+        quote.kind = kind
+        db.commit()
+        head = "" if kind == "estimate" else "🧾 *Quotation* (GST ke saath)"
+        await self._send_readback(c, quote, self._readback_body(c, quote, head))
+
+    async def _estimate_to_quote(self, db: Session, c: Contractor, est: Quote) -> None:
+        """The customer agreed to an estimate: the same lines as a new quotation draft, with GST, which then goes
+        through the usual confirm → send → Accept → pay flow. The estimate itself never had a pay link."""
+        if est.kind != "estimate" or est.status not in ("confirmed", "converted"):
+            await self.wa.send_text(c.wa_phone, "Yeh estimate ab active nahi hai.")
+            return
+        if est.status == "converted":
+            await self.wa.send_text(c.wa_phone, f"Estimate {est.number} se quotation pehle hi ban chuka hai.")
+            return
+        if (draft := self._open_quote(db, c)) is not None:
+            await self.wa.send_text(c.wa_phone, f"Pehle khula draft ({draft.customer_name or 'customer'}) ✅ confirm "
+                                                "ya ❌ cancel kijiye, phir quotation banaunga.")
+            return
+        quote = Quote(contractor_id=c.id, kind="quote", status="awaiting_confirm",
+                      transcript=f"[from estimate {est.number}]", extraction=est.extraction,
+                      lines=[dict(ln) for ln in est.lines or []], questions=[], customer_name=est.customer_name,
+                      customer_phone=est.customer_phone, customer_gstin=est.customer_gstin,
+                      site_address=est.site_address, site_state_code=est.site_state_code, readbacks=1)
+        est.status = "converted"
+        db.add(quote)
+        db.commit()
+        head = f"🧾 *Quotation* estimate {est.number} se (GST ke saath)"
+        await self._send_readback(c, quote, self._readback_body(c, quote, head))
+
+    async def _on_make_quotation_text(self, db: Session, c: Contractor, text: str) -> bool:
+        """"Patil ka quotation banao" with no draft open: the matching estimate, else a pick list."""
+        ests = list(db.scalars(select(Quote).where(Quote.contractor_id == c.id, Quote.kind == "estimate",
+                                                   Quote.status == "confirmed").order_by(Quote.id.desc()).limit(10)))
+        if not ests:
+            return False
+        named = [q for q in ests if names_customer(text, q.customer_name)]
+        pick = named or ests
+        if len(pick) == 1:
+            await self._estimate_to_quote(db, c, pick[0])
+            return True
+        await self.wa.send_buttons(c.wa_phone, "Kaunse estimate ka quotation banana hai?",
+                                   [(f"toq:{q.id}", f"{(q.customer_name or q.number)[:16]} ₹{inr(q.grand_total or 0)}"[:20])
+                                    for q in pick[:3]])
+        return True
 
     # ---------- Phase 3: paper bill -> invoice ----------
     async def _new_bill(self, db: Session, c: Contractor) -> None:
@@ -1024,18 +1110,29 @@ class Conversation:
 
         fy = financial_year(_now())
         # Separate series for quotes and invoices (gst-rules rule 5); both fit Rule 46's 16 characters.
-        prefix = f"{'INV' if quote.kind == 'invoice' else 'Q'}/{fy}/"
+        # Estimates get their own series too (EST/26-27/0001, 14 characters): they never become bills.
+        prefix = f"{ {'invoice': 'INV', 'estimate': 'EST'}.get(quote.kind, 'Q') }/{fy}/"
         seq = db.scalar(
             select(func.count()).select_from(Quote).where(Quote.contractor_id == c.id, Quote.number.like(f"{prefix}%"))
         )
         quote.number = f"{prefix}{seq + 1:04d}"
         quote.status = "confirmed"
-        quote.public_token = quote.public_token or secrets.token_urlsafe(9)
-        totals = compute_totals(quote.lines, c.state_code, quote.site_state_code, c.gst_scheme)
+        if quote.kind != "estimate":  # an estimate has no customer link (no Accept, no pay page)
+            quote.public_token = quote.public_token or secrets.token_urlsafe(9)
+        totals = compute_totals(quote.lines, c.state_code, quote.site_state_code, _scheme(c, quote))
         quote.grand_total = totals.grand_total
         self._create_milestones(db, c, quote)
         doc = await self._store_pdf(c, quote, totals)
         db.commit()
+
+        if quote.kind == "estimate":
+            await self.wa.send_buttons(
+                c.wa_phone,
+                f"📝 Estimate {quote.number} taiyaar (₹{_rupees(quote.grand_total)}). Yeh PDF customer ko khud forward "
+                "kijiye.\nCustomer maan jaaye toh *📋 Quotation banao* dabaiye: GST ke saath quotation banega, jo Accept "
+                "aur UPI payment link ke saath customer ko jaayega.",
+                [(f"toq:{quote.id}", "📋 Quotation banao")], document=doc)
+            return
 
         phone = normalize_in_phone(quote.customer_phone)
         if phone:
@@ -1691,7 +1788,7 @@ class Conversation:
                 return Doc(await self.storage.get(quote.pdf_key), pdf_filename(quote.number, quote.kind))
             except FileNotFoundError:
                 log.warning("PDF %s missing from storage; re-rendering", quote.pdf_key)
-        totals = compute_totals(quote.lines, c.state_code, quote.site_state_code, c.gst_scheme)
+        totals = compute_totals(quote.lines, c.state_code, quote.site_state_code, _scheme(c, quote))
         return await self._store_pdf(c, quote, totals)
 
 

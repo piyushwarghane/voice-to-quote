@@ -48,11 +48,14 @@ class _PDF(FPDF):
 
 
 def pdf_filename(number: str, kind: str = "quote") -> str:
-    return f"{'Invoice' if kind == 'invoice' else 'Quotation'}-{number.replace('/', '-')}.pdf"
+    noun = {"invoice": "Invoice", "estimate": "Estimate"}.get(kind, "Quotation")
+    return f"{noun}-{number.replace('/', '-')}.pdf"
 
 
 def doc_title(kind: str, doc_type: str) -> str:
     """gst-rules rules 4, 6, 7: a quotation is never a tax invoice; composition/unregistered issue a bill of supply."""
+    if kind == "estimate":
+        return "ESTIMATE"
     if kind == "invoice":
         return "TAX INVOICE" if doc_type == "tax_invoice" else "BILL OF SUPPLY"
     return "QUOTATION" if doc_type == "tax_invoice" else "QUOTATION (Bill of Supply)"
@@ -60,7 +63,8 @@ def doc_title(kind: str, doc_type: str) -> str:
 
 def render_quote_pdf(contractor: Contractor, quote: Quote, totals: Totals, extra_terms: list[str] | None = None) -> bytes:
     invoice = quote.kind == "invoice"
-    noun = "Invoice" if invoice else "Quotation"
+    estimate = quote.kind == "estimate"  # prices only: nothing about GST anywhere on it
+    noun = "Invoice" if invoice else ("Estimate" if estimate else "Quotation")
     pdf = _PDF(format="A4")
     pdf.footer_text = f"{noun} {quote.number} | Generated on WhatsApp"
     pdf.set_auto_page_break(auto=True, margin=18)
@@ -74,7 +78,7 @@ def render_quote_pdf(contractor: Contractor, quote: Quote, totals: Totals, extra
     if contractor.address:
         pdf.multi_cell(w, 4.5, _t(contractor.address), new_x="LMARGIN", new_y="NEXT")
     meta = [f"Phone: +{contractor.wa_phone}"]
-    if contractor.gstin:
+    if contractor.gstin and not estimate:
         meta.append(f"GSTIN: {contractor.gstin}")
     pdf.cell(w, 5, _t("   |   ".join(meta)), new_x="LMARGIN", new_y="NEXT")
     pdf.ln(3)
@@ -88,21 +92,24 @@ def render_quote_pdf(contractor: Contractor, quote: Quote, totals: Totals, extra
     stamp = stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)  # SQLite returns naive UTC
     date = stamp.astimezone(IST).strftime("%d-%m-%Y")
     pdf.cell(w / 2, 5, _t(f"{'Bill to' if invoice else 'To'}: {quote.customer_name or '-'}"))
-    pdf.cell(w / 2, 5, _t(f"{'Invoice' if invoice else 'Quote'} No: {quote.number}"), align="R", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(w / 2, 5, _t(f"{'Invoice' if invoice else 'Estimate' if estimate else 'Quote'} No: {quote.number}"), align="R",
+             new_x="LMARGIN", new_y="NEXT")
     pdf.cell(w / 2, 5, _t(f"Site: {quote.site_address or '-'}"))
     pdf.cell(w / 2, 5, f"Date: {date}", align="R", new_x="LMARGIN", new_y="NEXT")
     if quote.customer_phone:
         pdf.cell(w, 5, _t(f"Phone: {quote.customer_phone}"), new_x="LMARGIN", new_y="NEXT")
-    if quote.customer_gstin:  # Rule 46: recipient's GSTIN when registered
+    if quote.customer_gstin and not estimate:  # Rule 46: recipient's GSTIN when registered
         pdf.cell(w, 5, _t(f"Customer GSTIN: {quote.customer_gstin}"), new_x="LMARGIN", new_y="NEXT")
     # Place of supply with state name + code (Rule 46; required for inter-state supplies)
     pos = quote.site_state_code or contractor.state_code
-    if state_name(pos):
+    if state_name(pos) and not estimate:
         pdf.cell(w, 5, _t(f"Place of supply: {state_name(pos)} ({pos})"), new_x="LMARGIN", new_y="NEXT")
     pdf.ln(3)
 
     # Items table
     cols = [("#", 8), ("Description", 72), ("HSN/SAC", 18), ("Qty", 18), ("Unit", 17), ("Rate", 22), ("GST%", 12), ("Amount", 24)]
+    if estimate:
+        cols = [c for c in cols if c[0] not in ("HSN/SAC", "GST%")]
     scale = w / sum(c[1] for c in cols)
     cols = [(n, cw * scale) for n, cw in cols]
     pdf.set_font(FONT, "B", 9)
@@ -122,6 +129,8 @@ def render_quote_pdf(contractor: Contractor, quote: Quote, totals: Totals, extra
             (str(i + 1), "C"), (desc, "L"), (ln.get("hsn_sac") or "", "C"), (fmt_qty(ln["qty"]), "R"),
             (ln["uom"], "C"), (inr(ln["rate"]), "R"), (fmt_qty(ln["gst_rate"]), "C"), (inr(ln["amount"]), "R"),
         ]
+        if estimate:
+            del cells[6], cells[2]  # GST%, HSN/SAC
         # Row height from the wrapped description
         desc_lines = len(pdf.multi_cell(cols[1][1], 5, _t(desc), dry_run=True, output="LINES"))
         h = max(1, desc_lines) * 5
@@ -149,7 +158,8 @@ def render_quote_pdf(contractor: Contractor, quote: Quote, totals: Totals, extra
         pdf.cell(label_w, 6, _t(label), align="R")
         pdf.cell(val_w, 6, f"₹ {inr(value)}", align="R", new_x="LMARGIN", new_y="NEXT")
 
-    total_row("Taxable value", totals.subtotal)
+    if not estimate:
+        total_row("Taxable value", totals.subtotal)
     for s in totals.slabs:
         if totals.inter_state:
             total_row(f"IGST @ {fmt_qty(s.rate)}%", s.igst)
@@ -159,7 +169,7 @@ def render_quote_pdf(contractor: Contractor, quote: Quote, totals: Totals, extra
             total_row(f"SGST @ {half}%", s.sgst)
     if totals.round_off:
         total_row("Round off", totals.round_off)
-    total_row("Grand Total", totals.grand_total, bold=True)
+    total_row("Total" if estimate else "Grand Total", totals.grand_total, bold=True)
 
     pdf.ln(2)
     pdf.set_font(FONT, "I", 9)
@@ -171,10 +181,12 @@ def render_quote_pdf(contractor: Contractor, quote: Quote, totals: Totals, extra
     # Terms + payment
     if invoice:
         terms = ["Reverse charge: No."] if totals.doc_type == "tax_invoice" else []  # Rule 46
+    elif estimate:
+        terms = [f"Estimate valid for {settings.quote_valid_days} days.", "Measurements are approximate."]
     else:
         terms = [f"Quotation valid for {settings.quote_valid_days} days.", "Measurements are approximate; final bill as per actual work."]
     terms += extra_terms or []
-    if contractor.upi_vpa and not extra_terms:
+    if contractor.upi_vpa and not extra_terms and not estimate:
         terms.append(f"Payments by UPI to: {contractor.upi_vpa}")
     pdf.ln(4)
     if terms:

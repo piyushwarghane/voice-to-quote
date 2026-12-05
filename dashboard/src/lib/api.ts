@@ -72,7 +72,7 @@ export type Stats = {
 
 export type QuoteRow = {
   id: number;
-  kind: "quote" | "invoice";
+  kind: "quote" | "invoice" | "estimate";
   number: string | null;
   status: string;
   customer_name: string | null;
@@ -231,6 +231,7 @@ export function dateTime(iso: string | null | undefined): string {
 export const STATUS: Record<string, { label: string; tone: "neutral" | "info" | "good" | "warn" | "bad" }> = {
   awaiting_confirm: { label: "Draft", tone: "warn" },
   confirmed: { label: "Ready to send", tone: "neutral" },
+  converted: { label: "Quotation made", tone: "good" },
   sent: { label: "Sent", tone: "info" },
   viewed: { label: "Seen", tone: "info" },
   accepted: { label: "Accepted", tone: "good" },

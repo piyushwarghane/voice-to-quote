@@ -31,7 +31,7 @@ class TaxSlab:
 
 @dataclass
 class Totals:
-    doc_type: str  # "tax_invoice" | "bill_of_supply"
+    doc_type: str  # "tax_invoice" | "bill_of_supply" | "estimate"
     inter_state: bool
     subtotal: Decimal
     cgst: Decimal
@@ -49,7 +49,9 @@ class Totals:
 def compute_totals(
     lines: list[dict], contractor_state: str, site_state: str | None, scheme: str
 ) -> Totals:
-    """`lines` items need 'amount' and 'gst_rate'. Unpriced lines (amount None) are skipped."""
+    """`lines` items need 'amount' and 'gst_rate'. Unpriced lines (amount None) are skipped.
+    scheme "estimate": a plain estimate (prices only, no GST shown), for any contractor. A quotation is not a
+    tax invoice (gst-rules rule 4); the quotation, bills and receipts made from it charge GST as usual."""
     charges_gst = scheme == "regular"
     inter_state = bool(site_state) and site_state != contractor_state
 
@@ -83,7 +85,7 @@ def compute_totals(
     exact = subtotal + cgst + sgst + igst
     grand = exact.quantize(Decimal("1"), rounding=ROUND_HALF_UP)
     return Totals(
-        doc_type="tax_invoice" if charges_gst else "bill_of_supply",
+        doc_type="tax_invoice" if charges_gst else ("estimate" if scheme == "estimate" else "bill_of_supply"),
         inter_state=inter_state,
         subtotal=subtotal,
         cgst=cgst,
