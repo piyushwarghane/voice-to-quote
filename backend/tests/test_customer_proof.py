@@ -199,3 +199,35 @@ def test_split_refs():
     assert split_refs("T2612050224139819638533", "1327 8232 2854") == ("132782322854", "T2612050224139819638533")
     assert split_refs(None, "T26") == (None, "T26")
     assert split_refs("", None) == (None, None)
+
+
+async def test_tap_on_old_buttons_rechecks_for_a_payment_recorded_since(contractor):
+    """10:00 customer screenshot -> buttons; 10:30 the contractor records the same payment from their bank SMS
+    (same UTR); 11:00 a tap on the old buttons must not record it again, nor message the customer."""
+    wa, convo, qid = await _accepted(advance="40")
+    convo.llm.sent_payment = _paid()  # UTR 433900000009 + PhonePe's T… ID
+    await convo.handle(Inbound("r1", CUST, "image", media_id="m-1", mime="image/jpeg"))
+    old_buttons = wa.to(PHONE)[-1][1][1]
+    sms = ("Money Received - INR 10,000.00 in your HDFC Bank A/c xx1234 on 05-12-26 by A/c linked to VPA "
+           "rahul.patil@okhdfcbank (UPI Ref No 433900000009).")
+    await convo.handle(Inbound("r2", PHONE, "text", text=sms))
+    await convo.handle(Inbound("r3", PHONE, "button", button_id=wa.to(PHONE)[-1][1][1][0][0]))
+    assert len(_payments()) == 1
+    before = len(wa.to(CUST))
+    await convo.handle(Inbound("r4", PHONE, "button", button_id=old_buttons[0][0]))
+    assert len(_payments()) == 1 and "pehle hi record" in wa.to(PHONE)[-1][1]
+    assert _proofs()[0].status == "recorded" and len(wa.to(CUST)) == before
+
+
+async def test_contractor_part_button_rechecks_a_customer_proof_recorded_since(contractor):
+    wa, convo, qid = await _accepted(advance="40")
+    sms = ("Money Received - INR 10,000.00 in your HDFC Bank A/c xx1234 on 05-12-26 by A/c linked to VPA "
+           "rahul.patil@okhdfcbank (UPI Ref No 433900000009).")
+    await convo.handle(Inbound("q1", PHONE, "text", text=sms))
+    sms_buttons = wa.to(PHONE)[-1][1][1]
+    convo.llm.sent_payment = _paid()  # the customer's screenshot of the same payment, recorded first
+    await convo.handle(Inbound("q2", CUST, "image", media_id="m-1", mime="image/jpeg"))
+    await convo.handle(Inbound("q3", PHONE, "button", button_id=wa.to(PHONE)[-1][1][1][0][0]))
+    assert len(_payments()) == 1
+    await convo.handle(Inbound("q4", PHONE, "button", button_id=sms_buttons[0][0]))  # the older SMS button
+    assert len(_payments()) == 1 and "pehle hi record" in wa.to(PHONE)[-1][1]

@@ -798,6 +798,16 @@ class Conversation:
         if kind not in ("i", "m") or amount is None:
             await self.wa.send_text(c.wa_phone, "Yeh payment ab active nahi hai.")
             return
+        # Check again at the tap: the same payment may have been recorded since the buttons were shown
+        # (the contractor's own bank SMS, another picture of it), possibly under the other reference number.
+        same_file = proof.content_hash and db.scalar(select(CustomerProof.id).where(
+            CustomerProof.contractor_id == c.id, CustomerProof.id != proof.id, CustomerProof.status == "recorded",
+            CustomerProof.content_hash == proof.content_hash).limit(1))
+        if same_file or self._known_payment(db, c, proof.upi_ref, proof.app_txn_id, exclude_proof=proof.id) == "recorded":
+            proof.status = "recorded"
+            db.commit()
+            await self.wa.send_text(c.wa_phone, "✅ Yeh payment pehle hi record ho chuka hai. Dobara record nahi kiya.")
+            return
         quote = db.get(Quote, proof.quote_id)
         r = await self._record(db, c, "invoice" if kind == "i" else "milestone", rid, amount,
                                proof.upi_ref or proof.app_txn_id,
@@ -1375,6 +1385,9 @@ class Conversation:
             amount = None
         if kind not in ("i", "m") or amount is None:
             await self.wa.send_text(c.wa_phone, "Yeh payment ab active nahi hai.")
+            return
+        if upi_ref and self._known_payment(db, c, upi_ref) == "recorded":  # e.g. recorded since from a customer's proof
+            await self.wa.send_text(c.wa_phone, "✅ Yeh payment pehle hi record ho chuka hai. Dobara record nahi kiya.")
             return
         await self._record(db, c, "invoice" if kind == "i" else "milestone", rid, amount, upi_ref or None)
 
