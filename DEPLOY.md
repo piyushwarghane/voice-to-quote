@@ -53,6 +53,7 @@ Files: `docker-compose.prod.yml`, `deploy/Caddyfile`, `deploy/backup.sh`, `.env.
 | 2026-12-05 | `084952d` | Duplicate check repeated at the mark tap (customer proof and contractor buttons) | rebuilt `app`; health ok |
 | 2026-12-05 | `551f34b` | Unregistered/composition part-payment receipts no longer split out GST; RV/26-27/0001 corrected in the DB (line 0.85 → 1.00, PDF re-rendered) | rebuilt `app`; health ok |
 | 2026-12-05 | `43620af` | Register button: `/register` page (wa.me link + QR), site and dashboard-login links; `WA_DISPLAY_NUMBER=15558981806` added to the VM `backend/.env` | rebuilt `app` + `dashboard`; health ok; /register live |
+| 2026-12-05 | `685c2d3` | Estimates without GST (EST series, no pay flow) + "Quotation banao" to a quotation with GST; dashboard labels/filter | rebuilt `app` + `dashboard`; health ok; no migration |
 | 2026-12-04 | `f4809ff` | Part payments: payment rows, remaining amounts, one receipt per payment (migration `0007` ran on startup) | rebuilt `app`, `dashboard` |
 | 2026-12-04 | `5d0f212` | UPI-only payments: forwarded bank SMS / UPI screenshot matched to dues, tap to mark paid | rebuilt `app` |
 | 2026-12-04 | `7539aa9` | GST receipt vouchers for advances (migration `0006` ran on startup) | rebuilt `app`, `dashboard` |
