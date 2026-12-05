@@ -51,6 +51,7 @@ Files: `docker-compose.prod.yml`, `deploy/Caddyfile`, `deploy/backup.sh`, `.env.
 | 2026-12-05 | `de6115e` | Customer confirmation template switched to `payment_confirmed` (old `payment_received` came back MARKETING) | rebuilt `app`; health ok |
 | 2026-12-05 | `16c0868` | Resent payment proof recognised (file hash, UTR + app transaction ID, same-amount warning); migration 0011 | rebuilt `app`; health ok; DB at 0011 |
 | 2026-12-05 | `084952d` | Duplicate check repeated at the mark tap (customer proof and contractor buttons) | rebuilt `app`; health ok |
+| 2026-12-05 | `551f34b` | Unregistered/composition part-payment receipts no longer split out GST; RV/26-27/0001 corrected in the DB (line 0.85 → 1.00, PDF re-rendered) | rebuilt `app`; health ok |
 | 2026-12-04 | `f4809ff` | Part payments: payment rows, remaining amounts, one receipt per payment (migration `0007` ran on startup) | rebuilt `app`, `dashboard` |
 | 2026-12-04 | `5d0f212` | UPI-only payments: forwarded bank SMS / UPI screenshot matched to dues, tap to mark paid | rebuilt `app` |
 | 2026-12-04 | `7539aa9` | GST receipt vouchers for advances (migration `0006` ran on startup) | rebuilt `app`, `dashboard` |
