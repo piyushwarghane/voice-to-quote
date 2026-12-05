@@ -36,6 +36,7 @@ Phase 4, payments (contractor):
 Nothing reaches a customer without the contractor's explicit tap on the send button.
 """
 
+import hashlib
 import logging
 import re
 import secrets
@@ -55,9 +56,9 @@ from app.db import SessionLocal
 from app.jobs import PAYMENT_REMINDER as PAYMENT_REMINDER_JOB
 from app.jobs import QUOTE_NUDGE, WA_INBOUND, enqueue
 from app import aliases, ledger, lifecycle, receipts, signup
-from app.payments.upi_sms import VPA_RE, amount_of, parse_upi_sms
+from app.payments.upi_sms import VPA_RE, amount_of, parse_upi_sms, split_refs
 from app.ledger import INVOICE_SENT_STATES, Due, PaymentError, milestones_of  # noqa: F401  (re-exported)
-from app.models import (Contractor, CustomerProof, InboundMessage, Job, Milestone, OutboundMessage, PendingMedia,
+from app.models import (Contractor, CustomerProof, InboundMessage, Job, Milestone, OutboundMessage, Payment, PendingMedia,
                         Quote, RateCardDraft, RateItem)
 from app.payments.upi import payable_amount, valid_vpa
 from app.pdf.render import pdf_filename, render_quote_pdf
@@ -569,6 +570,9 @@ class Conversation:
         # Proof of payment (UPI screenshot, PDF receipt, bank SMS): shown to the contractor with mark buttons.
         # The customer's own words ("maine bhej diya") are not proof and are only relayed.
         proof = await self._read_customer_proof(db, c, quote, msg, media)
+        if isinstance(proof, str):  # the same proof / payment again: tell the customer, don't ping the contractor
+            await self.wa.send_text(msg.from_phone, proof)
+            return True
         if proof is not None:
             await self.wa.send_text(msg.from_phone, f"👍 Payment ki jaankari {c.business_name} ko bhej di. Woh bank mein "
                                                     "check karke confirm karenge, phir aapko yahin bata denge.")
@@ -601,17 +605,49 @@ class Conversation:
     def _in_window(c: Contractor) -> bool:
         return bool(c.last_inbound_at and _now() - _aware(c.last_inbound_at) < CSW)
 
+    @staticmethod
+    def _known_payment(db: Session, c: Contractor, *refs: str | None, exclude_proof: int | None = None) -> str | None:
+        """'recorded' when a payment with this UTR / app transaction ID is recorded, else the status of an
+        earlier customer proof carrying it ('open' / 'declined' / 'recorded'), else None."""
+        refs = {r for r in refs if r}
+        if not refs:
+            return None
+        if any(ledger.payment_with_ref(db, c, r) is not None for r in refs):
+            return "recorded"
+        q = select(CustomerProof).where(CustomerProof.contractor_id == c.id,
+                                        CustomerProof.upi_ref.in_(refs) | CustomerProof.app_txn_id.in_(refs))
+        if exclude_proof is not None:
+            q = q.where(CustomerProof.id != exclude_proof)
+        earlier = db.scalars(q).all()
+        if any(p.status == "recorded" for p in earlier):
+            return "recorded"
+        return earlier[0].status if earlier else None
+
+    @staticmethod
+    def _known_proof_reply(c: Contractor, status: str) -> str:
+        if status == "recorded":
+            return "✅ Yeh payment pehle hi record ho chuka hai. Dhanyavaad! 🙏"
+        return f"🧾 Yeh proof pehle hi mil chuka hai aur {c.business_name} ko bhej diya hai. Woh check karke confirm karenge."
+
     async def _read_customer_proof(self, db: Session, c: Contractor, quote: Quote, msg: Inbound,
-                                   media: tuple[str, bytes, str] | None) -> CustomerProof | None:
+                                   media: tuple[str, bytes, str] | None) -> CustomerProof | str | None:
         """A bank SMS the customer pasted (a debit: money they sent), or a picture / PDF that reads as a
-        completed payment. None for anything else (it is relayed instead)."""
+        completed payment. None for anything else (it is relayed instead). A string (the reply for the
+        customer) when it is a proof or payment we already have: the identical file again, or the same UTR /
+        app transaction ID (a reader may return either number from the same screenshot)."""
+        digest = hashlib.sha256(media[1]).hexdigest() if media is not None else None
+        if digest is not None:
+            same = db.scalar(select(CustomerProof).where(CustomerProof.contractor_id == c.id,
+                                                         CustomerProof.content_hash == digest).limit(1))
+            if same is not None:
+                return self._known_proof_reply(c, same.status)
         if msg.kind == "text":
             sms = parse_upi_sms(msg.text or "")
             if sms is None or sms.is_payment_received:  # ordinary chat, or a credit SMS: not proof of paying us
                 return None
             vpa = VPA_RE.search(sms.note or "")
             row = CustomerProof(source="sms", sms_text=(msg.text or "")[:1000], amount=amount_of(sms),
-                                upi_ref=sms.upi_ref, payee=vpa.group(1) if vpa else None)
+                                upi_ref=sms.upi_ref, app_txn_id=sms.app_txn_id, payee=vpa.group(1) if vpa else None)
         elif media is not None and (media[2].startswith("image/") or media[2] == "application/pdf"):
             key, data, mime = media
             try:
@@ -623,12 +659,17 @@ class Conversation:
                 return None
             row = CustomerProof(source="pdf" if mime == "application/pdf" else "screenshot", storage_key=key, mime=mime,
                                 amount=amount_of(PaymentProof(is_payment_received=True, amount=sent.amount,
-                                                              payer_name=None, upi_ref=None, note=None)),
-                                upi_ref=sent.upi_ref, payee=sent.payee_upi_id or sent.payee_name, note=sent.note)
+                                                              payer_name=None, upi_ref=None, app_txn_id=None,
+                                                              note=None)),
+                                upi_ref=sent.upi_ref, app_txn_id=sent.app_txn_id,
+                                payee=sent.payee_upi_id or sent.payee_name, note=sent.note)
         else:
             return None
         row.contractor_id, row.quote_id, row.from_phone = c.id, quote.id, msg.from_phone
-        row.upi_ref = (row.upi_ref or "")[:40] or None
+        row.upi_ref, row.app_txn_id = split_refs(row.upi_ref, row.app_txn_id)
+        row.content_hash = digest
+        if (known := self._known_payment(db, c, row.upi_ref, row.app_txn_id)) is not None:
+            return self._known_proof_reply(c, known)
         row.payee = (row.payee or "")[:120] or None
         row.note = (row.note or "")[:200] or None
         db.add(row)
@@ -679,14 +720,22 @@ class Conversation:
             await self.wa.send_text(c.wa_phone, "Isko aapne ❌ kar diya tha. Paisa aaya ho to 'Patil ka 10000 aaya' likhiye.")
             return
         got = f"💰 {who} ne ₹{_rupees(proof.amount)} bheja hai" if proof.amount else f"💰 {who} ne payment bheja hai"
-        if proof.upi_ref:
-            got += f" (UPI ref {proof.upi_ref})"
-        if proof.upi_ref and ledger.payment_with_ref(db, c, proof.upi_ref) is not None:
+        if proof.upi_ref or proof.app_txn_id:
+            got += f" (UPI ref {proof.upi_ref or proof.app_txn_id})"
+        if self._known_payment(db, c, proof.upi_ref, proof.app_txn_id, exclude_proof=proof.id) == "recorded":
             proof.status = "recorded"
             db.commit()
             await self.wa.send_text(c.wa_phone, f"{got}.\n✅ Yeh payment pehle hi record ho chuka hai.")
             return
         warn = ""
+        if proof.amount is not None:
+            customer_quotes = select(Quote.id).where(Quote.contractor_id == c.id, Quote.customer_phone == proof.from_phone)
+            recent = db.scalar(select(Payment.id).where(
+                Payment.contractor_id == c.id, Payment.quote_id.in_(customer_quotes), Payment.amount == proof.amount,
+                Payment.created_at >= _now() - timedelta(hours=24)).limit(1))
+            if recent is not None:
+                warn += (f"\n⚠️ {who} ka ₹{_rupees(proof.amount)} aaj pehle hi record hua hai. Dobara toh nahi? Bank "
+                         "mein dono payment dikhein tabhi mark kijiye.")
         if proof.payee and "@" in proof.payee and c.upi_vpa and proof.payee.lower() != c.upi_vpa.lower():
             warn = f"\n⚠️ Isme payment *{proof.payee}* ko gaya dikh raha hai, aapke UPI ID {c.upi_vpa} ko nahi."
         dues = self._customer_dues(db, c, proof.from_phone)
@@ -750,7 +799,8 @@ class Conversation:
             await self.wa.send_text(c.wa_phone, "Yeh payment ab active nahi hai.")
             return
         quote = db.get(Quote, proof.quote_id)
-        r = await self._record(db, c, "invoice" if kind == "i" else "milestone", rid, amount, proof.upi_ref,
+        r = await self._record(db, c, "invoice" if kind == "i" else "milestone", rid, amount,
+                               proof.upi_ref or proof.app_txn_id,
                                payer=ledger.who(quote), receipt_to_customer=True)
         if r is None:
             return
@@ -1186,7 +1236,8 @@ class Conversation:
         """'Patil ka paisa aa gaya' / 'Patil ka 10000 aaya': with an amount, it's matched like a forwarded
         SMS (part payments included); without one, pick from what's owed."""
         if (amount := spoken_amount(text)) is not None:
-            proof = PaymentProof(is_payment_received=True, amount=str(amount), payer_name=None, upi_ref=None, note=None)
+            proof = PaymentProof(is_payment_received=True, amount=str(amount), payer_name=None, upi_ref=None,
+                                 app_txn_id=None, note=None)
             await self._on_payment_proof(db, c, proof, name_hint=text)
             return
         dues = self._payments_due(db, c)
@@ -1249,9 +1300,10 @@ class Conversation:
         got = f"💰 ₹{_rupees(amount)} aaya" if amount else "💰 Payment aaya"
         if proof.payer_name:
             got += f" — {proof.payer_name}"
-        if proof.upi_ref:
-            got += f" (UPI ref {proof.upi_ref})"
-        if proof.upi_ref and ledger.payment_with_ref(db, c, proof.upi_ref) is not None:
+        utr, app_id = split_refs(proof.upi_ref, proof.app_txn_id)
+        if utr or app_id:
+            got += f" (UPI ref {utr or app_id})"
+        if self._known_payment(db, c, utr, app_id) == "recorded":
             await self.wa.send_text(c.wa_phone, f"{got}.\n✅ Yeh payment pehle hi record ho chuka hai.")
             return
         dues = self._payments_due(db, c)
@@ -1259,7 +1311,7 @@ class Conversation:
             await self.wa.send_text(c.wa_phone, f"{got}.\nLekin koi baaki payment nahi mila. (Pehle quote accept ho "
                                                 "ya invoice bheja jaye.)")
             return
-        ref = proof.upi_ref
+        ref = utr or app_id
 
         def full(d: Due) -> str:  # the whole due, carrying the amount and UPI ref when we have them
             return self._part_button(d, d.amount, ref) if amount is not None else d.button_id

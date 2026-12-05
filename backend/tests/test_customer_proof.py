@@ -20,9 +20,10 @@ DEBIT_SMS = ("Rs.10,000.00 debited from A/c XX1234 on 05-12-26 to VPA test@upi (
              "Not you? Call 18002586161")
 
 
-def _paid(amount="10,000.00", payee="test@upi", ref="433900000009", ok=True) -> SentPayment:
+def _paid(amount="10,000.00", payee="test@upi", ref="433900000009", app_id="T2612050224139819638533",
+          ok=True) -> SentPayment:
     return SentPayment(is_successful_payment=ok, amount=amount, payee_name="Test Interiors", payee_upi_id=payee,
-                       upi_ref=ref, note=None)
+                       upi_ref=ref, app_txn_id=app_id, note=None)
 
 
 def _proofs() -> list[CustomerProof]:
@@ -77,11 +78,25 @@ async def test_screenshot_part_payment_is_shown_marked_and_confirmed_to_the_cust
     assert "₹10,000 ka payment confirm" in caption and "Baaki: ₹2,347" in caption
     assert f"/pay/{_q(qid).public_token}" in caption
 
-    # The same tap again, or the same screenshot again, records nothing more
+    # The same tap again records nothing more
     await convo.handle(Inbound("p3", PHONE, "button", button_id=buttons[0][0]))
     assert "pehle hi record" in wa.to(PHONE)[-1][1] and len(_payments()) == 1
+
+    # The identical file again: only the customer hears about it (no reading, no new proof)
+    to_contractor, reads = len(wa.to(PHONE)), len(convo.llm.sent_payment_calls)
+    wa.media["m-2"] = wa.media["m-1"]
     await convo.handle(Inbound("p4", CUST, "image", media_id="m-2", mime="image/jpeg"))
-    assert "pehle hi record" in wa.to(PHONE)[-1][1] and len(_payments()) == 1
+    assert "pehle hi record" in wa.to(CUST)[-1][1] and len(wa.to(PHONE)) == to_contractor
+    assert len(convo.llm.sent_payment_calls) == reads and len(_proofs()) == 1
+
+    # Another picture of the same payment, read with only the app's ID this time (the live bug): still known
+    convo.llm.sent_payment = _paid(ref=None, app_id="T2612050224139819638533")
+    await convo.handle(Inbound("p5", CUST, "image", media_id="m-5", mime="image/jpeg"))
+    assert "pehle hi record" in wa.to(CUST)[-1][1] and len(wa.to(PHONE)) == to_contractor and len(_proofs()) == 1
+    # ... and with the two numbers swapped between the fields
+    convo.llm.sent_payment = _paid(ref="T2612050224139819638533", app_id="4339 0000 0009")
+    await convo.handle(Inbound("p6", CUST, "image", media_id="m-6", mime="image/jpeg"))
+    assert "pehle hi record" in wa.to(CUST)[-1][1] and len(_proofs()) == 1 and len(_payments()) == 1
 
 
 async def test_bank_sms_outside_both_windows_uses_the_two_templates(contractor):
@@ -155,3 +170,32 @@ async def test_no_tap_records_nothing_and_tells_the_customer_nothing(contractor)
     assert "kuch record nahi" in wa.to(PHONE)[-1][1] and len(wa.to(CUST)) == before
     await convo.handle(Inbound("n3", PHONE, "button", button_id=buttons[0][0]))  # a late tap on the old buttons
     assert _payments() == []
+
+
+async def test_open_proof_sent_again_is_not_offered_twice(contractor):
+    wa, convo, qid = await _accepted(advance="40")
+    convo.llm.sent_payment = _paid()
+    await convo.handle(Inbound("o1", CUST, "image", media_id="m-1", mime="image/jpeg"))
+    to_contractor = len(wa.to(PHONE))
+    convo.llm.sent_payment = _paid(ref=None)  # a second picture, only the app ID readable
+    await convo.handle(Inbound("o2", CUST, "image", media_id="m-2", mime="image/jpeg"))
+    assert "pehle hi mil chuka" in wa.to(CUST)[-1][1] and len(wa.to(PHONE)) == to_contractor and len(_proofs()) == 1
+
+
+async def test_same_amount_recorded_today_warns_the_contractor(contractor):
+    wa, convo, qid = await _accepted(advance="40")
+    convo.llm.sent_payment = _paid(amount="1.00", ref="111111111111", app_id=None)
+    await convo.handle(Inbound("d1", CUST, "image", media_id="m-1", mime="image/jpeg"))
+    await convo.handle(Inbound("d2", PHONE, "button", button_id=wa.to(PHONE)[-1][1][1][0][0]))
+    convo.llm.sent_payment = _paid(amount="1.00", ref="222222222222", app_id=None)  # a new UTR, same amount
+    await convo.handle(Inbound("d3", CUST, "image", media_id="m-3", mime="image/jpeg"))
+    body, _ = wa.to(PHONE)[-1][1]
+    assert "₹1 aaj pehle hi record hua hai" in body and len(_proofs()) == 2
+
+
+def test_split_refs():
+    from app.payments.upi_sms import split_refs
+    assert split_refs("132782322854", "T2612050224139819638533") == ("132782322854", "T2612050224139819638533")
+    assert split_refs("T2612050224139819638533", "1327 8232 2854") == ("132782322854", "T2612050224139819638533")
+    assert split_refs(None, "T26") == (None, "T26")
+    assert split_refs("", None) == (None, None)

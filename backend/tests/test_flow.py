@@ -27,6 +27,7 @@ class FakeWA:
         self.log: list[tuple[str, str, object]] = []  # (to, kind, payload)
         self.fail_templates = False
         self.captions: list[str] = []  # of documents, in order
+        self.media: dict[str, bytes] = {}  # what download_media returns per media id (same id = same file)
 
     def _rec(self, to, kind, obj):
         self.sent.append((kind, obj))
@@ -65,7 +66,8 @@ class FakeWA:
         return f"wamid.out-{len(self.log)}"
 
     async def download_media(self, media_id):
-        return b"\xff\xd8fakejpeg", "image/jpeg"
+        self.media.setdefault(media_id, b"\xff\xd8fakejpeg-" + str(media_id).encode())
+        return self.media[media_id], "image/jpeg"
 
 
 def window_extraction(count=3, rate_override=None, with_unknown=False, customer_phone=None,

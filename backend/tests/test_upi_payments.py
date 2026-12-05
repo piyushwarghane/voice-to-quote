@@ -48,7 +48,8 @@ def test_ordinary_messages_are_not_sms(text):
 @pytest.mark.parametrize("raw, value", [("12,347.00", D("12347.00")), ("₹ 500", D("500")), ("Rs. 1,00,000", D("100000")),
                                         (None, None), ("abc", None), ("0", None)])
 def test_amount_of(raw, value):
-    assert amount_of(PaymentProof(is_payment_received=True, amount=raw, payer_name=None, upi_ref=None, note=None)) == value
+    assert amount_of(PaymentProof(is_payment_received=True, amount=raw, payer_name=None, upi_ref=None, app_txn_id=None,
+                                 note=None)) == value
 
 
 def test_match_payment():
@@ -126,7 +127,8 @@ async def test_less_than_due_offers_a_part_payment(contractor):
 
 
 def _proof(**kw):
-    base = dict(is_payment_received=True, amount="12,347.00", payer_name="Mr Patil", upi_ref="433912345678", note=None)
+    base = dict(is_payment_received=True, amount="12,347.00", payer_name="Mr Patil", upi_ref="433912345678",
+                app_txn_id=None, note=None)
     return PaymentProof(**{**base, **kw})
 
 
@@ -140,7 +142,8 @@ async def test_screenshot_with_caption_is_read_as_payment(contractor):
     convo.llm.payment = _proof()
     await convo.handle(Inbound("i1", PHONE, "image", media_id="img1", mime="image/jpeg", text="Patil ka paisa aa gaya"))
     [images] = convo.llm.payment_calls
-    assert images == [(b"\xff\xd8fakejpeg", "image/jpeg")]
+    [(data, mime)] = images
+    assert data.startswith(b"\xff\xd8fakejpeg") and mime == "image/jpeg"
     assert wa.sent[-1][1][1][0] == (f"pp:m:{_ms(qid)[0].id}:12347.00:433912345678", "✅ Haan, paid")
     assert _pending() == 0  # the screenshot never ends up in a quote
 

@@ -43,7 +43,22 @@ def parse_upi_sms(text: str) -> PaymentProof | None:
         payer = v.group(1)
     ref = REF_RE.search(t)
     return PaymentProof(is_payment_received=received, amount=m.group(1), payer_name=payer,
-                        upi_ref=ref.group(1) if ref else None, note=t)
+                        upi_ref=ref.group(1) if ref else None, app_txn_id=None, note=t)
+
+
+def split_refs(*values: str | None) -> tuple[str | None, str | None]:
+    """(UTR, app transaction ID) from whatever a reader returned: the 12-digit bank reference is the UTR (the
+    same number a bank SMS carries), anything else is the app's own ID. Fixes values put in the wrong field."""
+    utr = other = None
+    for v in values:
+        clean = re.sub(r"[\s\-]", "", v or "")
+        if not clean.isalnum():
+            continue
+        if re.fullmatch(r"\d{12}", clean):
+            utr = utr or clean
+        else:
+            other = other or clean[:40]
+    return utr, other
 
 
 def amount_of(proof: PaymentProof) -> Decimal | None:

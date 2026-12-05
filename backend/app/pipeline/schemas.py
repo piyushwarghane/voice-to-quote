@@ -109,7 +109,10 @@ class PaymentProof(BaseModel):
                     "paid or sent money, or it is not a payment confirmation at all.")
     amount: str | None = Field(description="Amount in rupees exactly as shown, e.g. '12,347.00'. Null if unreadable.")
     payer_name: str | None = Field(description="Who paid (name or UPI ID), as shown. Null if not shown.")
-    upi_ref: str | None = Field(description="UPI reference / UTR / transaction ID, as shown. Null if not shown.")
+    upi_ref: str | None = Field(description="The bank's UPI reference: UTR / UPI Ref No / RRN / 'UPI transaction ID', "
+                                            "usually 12 digits, as shown. Null if not shown.")
+    app_txn_id: str | None = Field(description="The app's own transaction ID, if shown separately (e.g. PhonePe "
+                                               "'T2612050224139819638533', a Paytm order ID). Null if none.")
     note: str | None = Field(description="The payment's note or message (e.g. 'Quote Q/26-27/0007'), as shown.")
 
 
@@ -124,7 +127,10 @@ class SentPayment(BaseModel):
     amount: str | None = Field(description="Amount in rupees exactly as shown, e.g. '12,347.00'. Null if unreadable.")
     payee_name: str | None = Field(description="Who was paid (name), as shown. Null if not shown.")
     payee_upi_id: str | None = Field(description="The paid UPI ID (e.g. 'sharma@okaxis'), as shown. Null if not shown.")
-    upi_ref: str | None = Field(description="UPI reference / UTR / transaction ID, as shown. Null if not shown.")
+    upi_ref: str | None = Field(description="The bank's UPI reference: UTR / UPI Ref No / RRN / 'UPI transaction ID', "
+                                            "usually 12 digits, as shown. Null if not shown.")
+    app_txn_id: str | None = Field(description="The app's own transaction ID, if shown separately (e.g. PhonePe "
+                                               "'T2612050224139819638533', a Paytm order ID). Null if none.")
     note: str | None = Field(description="The payment's note or message (e.g. 'Quote Q/26-27/0007'), as shown.")
 
 

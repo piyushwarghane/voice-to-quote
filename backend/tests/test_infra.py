@@ -189,7 +189,7 @@ async def test_media_goes_to_storage_with_contractor_key(contractor):
     with SessionLocal() as db:
         pm = db.query(PendingMedia).one()
     assert pm.storage_key.startswith(f"media/{contractor.id}/") and pm.storage_key.endswith(".jpg")
-    assert await get_storage().get(pm.storage_key) == b"\xff\xd8fakejpeg"
+    assert (await get_storage().get(pm.storage_key)).startswith(b"\xff\xd8fakejpeg")
 
 
 # ---------- migrations ----------

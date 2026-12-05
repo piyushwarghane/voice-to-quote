@@ -103,8 +103,10 @@ a UPI app (PhonePe, Google Pay, Paytm, BHIM, a bank app) or a bank SMS. Report w
 - is_payment_received: true only if money came IN to the phone owner (e.g. "Received from", "Credited",
   "Money received", "+ ₹"). "Paid to", "Sent to", "Debited", a failed or pending payment, or anything that
   is not a payment confirmation: false.
-- Copy the amount, payer, UPI reference / UTR / transaction ID and note exactly as shown. Never guess a
-  value that isn't visible; use null.
+- Copy the amount, payer and note exactly as shown. Never guess a value that isn't visible; use null.
+- upi_ref is the bank's UPI reference (UTR / UPI Ref No / RRN / "UPI transaction ID", usually 12 digits);
+  app_txn_id is the app's own transaction ID when shown separately (PhonePe "T…", a Paytm order ID). Fill both
+  when both are visible; never put one in the other's place.
 """
 
 SENT_PAYMENT_SYSTEM = """A customer of an Indian contractor sent this to show that they paid the contractor:
@@ -113,8 +115,11 @@ usually a UPI app receipt (PhonePe, Google Pay, Paytm, BHIM, a bank app) or a ph
 - is_successful_payment: true only if it confirms a completed payment made by the phone owner ("Paid to",
   "Sent to", "Debited", "Payment successful", "Transaction successful"). A failed, pending or cancelled payment,
   or anything that is not a payment confirmation (a site photo, a drawing, a chat, a quotation): false.
-- Copy the amount, the payee's name and UPI ID, the UPI reference / UTR / transaction ID and the note exactly as
-  shown. Never guess a value that isn't visible; use null.
+- Copy the amount, the payee's name and UPI ID and the note exactly as shown. Never guess a value that isn't
+  visible; use null.
+- upi_ref is the bank's UPI reference (UTR / UPI Ref No / RRN / "UPI transaction ID", usually 12 digits);
+  app_txn_id is the app's own transaction ID when shown separately (PhonePe "T…", a Paytm order ID). Fill both
+  when both are visible; never put one in the other's place.
 """
 
 ALIAS_SYSTEM = """You help match an Indian contractor's spoken site notes to their rate card. For each rate-card

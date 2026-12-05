@@ -266,7 +266,9 @@ class CustomerProof(Base):
     mime: Mapped[str | None] = mapped_column(String(50), nullable=True)
     sms_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
-    upi_ref: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    upi_ref: Mapped[str | None] = mapped_column(String(40), nullable=True)  # the bank's 12-digit UTR
+    app_txn_id: Mapped[str | None] = mapped_column(String(40), nullable=True)  # e.g. PhonePe "T2612…"
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)  # sha256 of the file
     payee: Mapped[str | None] = mapped_column(String(120), nullable=True)  # who it says was paid
     note: Mapped[str | None] = mapped_column(String(200), nullable=True)
     status: Mapped[str] = mapped_column(String(12), default="open")  # open | recorded | declined
