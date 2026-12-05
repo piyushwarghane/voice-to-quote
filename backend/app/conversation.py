@@ -75,6 +75,7 @@ from app.pipeline.states import state_code, state_name
 from app.pipeline.words import inr
 from app.ratecard import proposal_values, rate_card_proposals
 from app.readback import build_readback, lines_summary, rate_card_readback
+from app.register import is_register_text
 from app.whatsapp import templates as tpl
 from app.storage import Storage, get_storage
 from app.whatsapp.client import Doc, Messenger
@@ -217,13 +218,19 @@ class Conversation:
                 contractor = db.scalar(select(Contractor).where(Contractor.wa_phone == msg.from_phone))
                 if contractor is None:
                     # A customer we sent a quote to is relayed to their contractor; anyone else may register.
-                    if not await self._on_customer_message(db, msg):
+                    # The site's "Register" message always goes to signup, even from a customer.
+                    wants_signup = msg.kind == "text" and is_register_text(msg.text)
+                    if wants_signup or not await self._on_customer_message(db, msg):
                         new = await signup.handle(self.wa, db, msg.from_phone, msg.kind, msg.text, msg.button_id)
                         if new is not None:
                             await self.wa.send_text(new.wa_phone, greeting_hint(new))
                     return
-                if msg.kind == "button" and (msg.button_id or "").startswith(signup.PREFIX + ":"):
-                    await self.wa.send_text(contractor.wa_phone, "✅ Aap pehle se registered hain.")
+                if (msg.kind == "button" and (msg.button_id or "").startswith(signup.PREFIX + ":")) or (
+                        msg.kind == "text" and is_register_text(msg.text)):
+                    contractor.last_inbound_at = _now()
+                    db.commit()
+                    await self.wa.send_text(contractor.wa_phone, "✅ Aap pehle se registered hain.\n\n"
+                                            + greeting_hint(contractor))
                     return
                 contractor.last_inbound_at = _now()
                 db.commit()

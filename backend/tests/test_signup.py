@@ -176,3 +176,48 @@ async def test_customer_reply_still_goes_to_the_contractor(contractor):
     # Relayed to the contractor (a template here, as their 24 h window is closed); the customer is told.
     assert any(k == "template" and o[0] == "customer_message" for k, o in wa.to(contractor.wa_phone))
     assert "tak pahuncha diya" in last(wa, cust)
+
+
+# ---------------- the site's "Register" button (app/register.py) ----------------
+import pytest  # noqa: E402
+
+from app.register import REGISTER_TEXT, is_register_text  # noqa: E402
+
+
+@pytest.mark.parametrize("text, yes", [
+    (REGISTER_TEXT, True), ("register", True), ("Register karna hai", True), ("mujhe register karna hai ji", True),
+    ("register?", True),
+    ("GST register hai mera", False), ("Hi", False), (None, False),
+    ("teen khidki 4 by 5 aur register wala cupboard 6 by 7 Patil ke ghar kothrud mein lagana hai", False),
+])
+def test_is_register_text(text, yes):
+    assert is_register_text(text) is yes
+
+
+async def test_register_message_starts_signup_and_mid_way_repeats_the_question():
+    wa, c = convo()
+    await say(c, REGISTER_TEXT)
+    assert buttons(wa) == ["su:yes", "su:no"]
+    await say(c, button="su:yes")
+    await say(c, REGISTER_TEXT)  # tapped the site button again: not taken as the business name
+    assert "1/5" in last(wa) and signup_row().data == {}
+
+
+async def test_register_message_from_a_contractor_says_already_registered(contractor):
+    from tests.conftest import PHONE
+
+    wa, c = convo()
+    await say(c, REGISTER_TEXT, phone=PHONE)
+    assert "pehle se registered" in last(wa, PHONE) and "voice note" in last(wa, PHONE).lower()
+    assert len(c.llm.extract_calls) == 0  # no draft made from it
+
+
+async def test_register_message_from_a_customer_goes_to_signup_not_the_contractor(contractor):
+    from tests.conftest import PHONE
+    from tests.test_flow import CUST
+    from tests.test_phase4 import _accepted
+
+    wa, c, _ = await _accepted()
+    to_contractor = len(wa.to(PHONE))
+    await c.handle(Inbound("wamid.reg-cust", CUST, "text", text=REGISTER_TEXT))
+    assert buttons(wa, CUST) == ["su:yes", "su:no"] and len(wa.to(PHONE)) == to_contractor

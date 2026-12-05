@@ -20,6 +20,7 @@ from app.config import settings
 from app.dashboard_api import check_profile
 from app.dashboard_api import router as dashboard_router
 from app.privacy import privacy_page
+from app.register import register_page
 from app.site import home_page
 from app.web_style import ICON_FILES, document
 from app import lifecycle, receipts
@@ -82,6 +83,11 @@ def home():
 @app.get("/privacy", response_class=HTMLResponse)
 def privacy():
     return privacy_page()
+
+
+@app.get("/register", response_class=HTMLResponse)
+def register():
+    return register_page()
 
 
 _STATIC = Path(__file__).resolve().parent / "static"

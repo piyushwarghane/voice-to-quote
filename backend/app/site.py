@@ -76,8 +76,8 @@ _BODY = """{nav}
 <p class="lead">Quotations and GST invoices for contractors, made on WhatsApp from a voice note.</p>
 <p class="lead-sub">Speak the items and sizes at the site. Get a priced quotation from your own rate card,
 check it, and send it to your customer with a UPI payment link. No app to install.</p>
-<div class="cta"><a class="btn green big" href="{dash}">Contractor login</a>
-<a class="btn line" href="#how">See how it works</a></div>
+<div class="cta"><a class="btn green big" href="/register">Register on WhatsApp</a>
+<a class="btn line" href="{dash}">Contractor login</a></div>
 <ul class="chips"><li>Interiors</li><li>Modular kitchens</li><li>Fabrication</li><li>Windows</li><li>Solar</li><li>Electrical</li></ul>
 </div>
 
@@ -133,6 +133,12 @@ on WhatsApp and in the dashboard.</p></li>
 <div class="card hover feat"><div class="ic c5">🗣️</div><h3>Speak your language</h3><p>Hindi, Hinglish and Marathi voice notes, with the words you use at the site.</p></div>
 <div class="card hover feat"><div class="ic c6">📊</div><h3>A dashboard for the evening</h3><p>See quotes, who owes what, and your rate card on any phone or computer.</p></div>
 </div>
+</div></section>
+
+<section class="sec" style="padding-top:8px"><div class="wrap">
+<div class="band"><div><h2>New to Mannchaha?</h2>
+<p>Register from WhatsApp in about 2 minutes: five short questions, then send your rate list.</p></div>
+<a class="btn big" href="/register">Register on WhatsApp</a></div>
 </div></section>
 
 <section class="sec" style="padding-top:8px"><div class="wrap">

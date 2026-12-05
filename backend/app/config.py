@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     # Meta Business Settings → Domains → mannchaha.com → "Add a meta-tag". Public by design (it is in the page);
     # empty = no tag. Only the home page carries it.
     meta_domain_verification: str = "qdb06cq6ru8u9925p0rsm5h7kumz4y"
+    # The WhatsApp number contractors message (digits, e.g. 919876543210) for the site's "Register" button
+    # (wa.me link + QR on /register). Empty = the page says registration opens soon.
+    wa_display_number: str = ""
     privacy_contact_email: str = ""  # shown on /privacy for data requests; empty = "message us on WhatsApp"
 
     # Speech-to-text (Sarvam)

@@ -11,6 +11,9 @@ import { Logo } from "@/components/logo";
 import { ThemeSwitch } from "@/components/theme-toggle";
 import { send } from "@/lib/api";
 
+// Registration happens on WhatsApp; the public site's /register page holds the number and the wa.me link.
+const REGISTER_URL = `${process.env.NEXT_PUBLIC_SITE_URL ?? "https://mannchaha.com"}/register`;
+
 export default function LoginPage() {
   const router = useRouter();
   const [step, setStep] = useState<"phone" | "code">("phone");
@@ -89,6 +92,15 @@ export default function LoginPage() {
                 <Button type="submit" size="lg" className="w-full" disabled={busy || phoneNo.trim().length < 10}>
                   {busy ? "Sending…" : "Send code on WhatsApp"}
                 </Button>
+                <p className="text-center text-sm text-muted-foreground">
+                  New to Mannchaha?{" "}
+                  <a
+                    href={REGISTER_URL}
+                    className="font-bold text-foreground underline-offset-4 hover:text-brand-ink hover:underline"
+                  >
+                    Register on WhatsApp
+                  </a>
+                </p>
               </form>
             ) : (
               <form onSubmit={verify} className="space-y-5">

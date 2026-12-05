@@ -112,6 +112,7 @@ def top_nav(dashboard_url: str) -> str:
         f'<a class="brand" href="/">{LOGO_SVG}Mannchaha</a>'
         '<nav class="nav-links"><a class="plain" href="/#how">How it works</a>'
         '<a class="plain" href="/privacy">Privacy</a>'
+        '<a class="plain" href="/register">Register</a>'
         f'<a class="btn light sm" href="{d}">Contractor login</a></nav>'
         "</div></header>"
     )
@@ -122,7 +123,7 @@ def footer(dashboard_url: str) -> str:
     return (
         '<footer class="foot"><div class="wrap">'
         f'<a class="brand" href="/" style="font-size:16px;color:var(--fg)">{LOGO_SVG}Mannchaha</a>'
-        f'<nav><a href="/privacy">Privacy policy</a><a href="{d}">Dashboard</a></nav>'
+        f'<nav><a href="/register">Register</a><a href="/privacy">Privacy policy</a><a href="{d}">Dashboard</a></nav>'
         "</div></footer>"
     )
 

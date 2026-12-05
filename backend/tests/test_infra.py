@@ -353,7 +353,7 @@ def test_public_pages_share_the_responsive_light_and_dark_style():
     from app import main
 
     with TestClient(main.app) as client:
-        for path in ("/", "/privacy"):
+        for path in ("/", "/privacy", "/register"):
             r = client.get(path)
             assert 'name="viewport" content="width=device-width,initial-scale=1"' in r.text  # phone layout
             assert "@media (prefers-color-scheme:dark)" in r.text  # dark mode follows the device
@@ -385,3 +385,21 @@ def test_public_site_serves_its_icons():
             assert r.status_code == 200 and r.headers["content-type"].startswith(kind) and r.content.startswith(magic)
         page = client.get("/").text
         assert 'rel="icon" href="/favicon.ico"' in page and 'rel="apple-touch-icon"' in page
+
+
+def test_register_page_links_to_whatsapp_with_the_signup_message(monkeypatch):
+    from app import main
+    from app.config import settings
+
+    with TestClient(main.app) as client:
+        assert 'href="/register"' in client.get("/").text  # hero, band, nav and footer
+        monkeypatch.setattr(settings, "wa_display_number", "")
+        r = client.get("/register")
+        assert r.status_code == 200 and "opens soon" in r.text and "wa.me" not in r.text
+
+        monkeypatch.setattr(settings, "wa_display_number", "+91 98765 43210")
+        r = client.get("/register")
+        assert 'href="https://wa.me/919876543210?text=Namaste%21%20Mujhe%20Mannchaha%20par' in r.text
+        assert "+91 98765 43210" in r.text and "<svg" in r.text and "viewBox" in r.text  # QR for laptops
+        monkeypatch.setattr(settings, "wa_display_number", "15558981806")
+        assert "+1 555-898-1806" in client.get("/register").text

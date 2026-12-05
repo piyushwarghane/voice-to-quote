@@ -17,6 +17,7 @@ from app.models import Contractor, Signup
 from app.payments.upi import valid_vpa
 from app.pipeline.bill import clean_gstin, valid_gstin
 from app.pipeline.states import state_code, state_name
+from app.register import is_register_text
 from app.whatsapp.client import Messenger
 
 PREFIX = "su"  # button ids: su:yes, su:no, su:gst:<scheme>, su:ok, su:edit
@@ -108,6 +109,11 @@ async def handle(wa: Messenger, db: Session, phone: str, kind: str, text: str | 
         return None
 
     step, data = su.step, dict(su.data or {})
+
+    # The site's "Register" message sent again mid-way: ask the current question again (it is not an answer)
+    if kind == "text" and is_register_text(text):
+        await ask(wa, phone, step, data)
+        return None
 
     # Buttons
     if parts:
