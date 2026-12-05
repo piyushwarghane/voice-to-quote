@@ -21,7 +21,7 @@ How a case is checked: prod log, DB rows, PDFs. Time-based jobs are pulled forwa
 | S9 | After deploy + backfill: dashboard rate card shows "Also:" suggestions on the 33 items (kapat, otta, devghar…); removing one and saving keeps it removed | ✅ Backfill done 2026-12-05 | 33/33 rows have suggestions in the DB; check the "Also:" chips and removal on the dashboard |
 | S10 | Voice note with Hinglish names ("do kapat 7 by 8, devghar, khidki 4 by 5") → matched rows or a "sliding ya hinged?" question, never a wrong row | ✅ Pass (2026-12-05, quote 2) | First run (quote 1) asked 7 questions incl. duplicates and the kapat list missed the wardrobe; read-back looked like 2 × 7 × 8. Fixed in 77c01b5. Retest: the first questions were overwritten by the correction, which answered exactly 4 things (kapat → hinged wardrobe, pooja + window in feet, ceiling plain); one voice correction cleared all; read-back "2 nos, har ek 7 × 8 ft / 2 × 56 sqft = 112 sqft"; total ₹2,29,200 |
 | S11 | A word not on the card ("chaukat"): answer with the card item → read-back says "📒 Yaad rakh liya"; next quote with that word matches directly |  |  |
-| S12 | Customer sends payment proof (PhonePe "Share receipt" screenshot, or pastes their debit SMS) → customer gets "jaankari bhej di"; contractor gets the screenshot + "✅ ₹X mark karo"; tap → customer gets the receipt + "Baaki: ₹…". Customer typing "maine bhej diya" → asked for a screenshot or SMS, nothing to the contractor | ✅ Pass (2026-12-05) | First run: only relayed as "[image bheja hai]"; built in 9d287ca. Retest: Haiku read ₹1, UPI ref 132782322854, payee piyushmwarghane@okaxis (4.5 s); contractor got screenshot + buttons; tap → payment 1 (₹1, payer Virendra Danav), RV/26-27/0001 to contractor and customer; all sends 200. Resending the same receipt (19:18) created a second open proof: the reader returned the PhonePe "T…" ID instead of the UTR. Fixed in the next deploy (file hash + both refs) |
+| S12 | Customer sends payment proof (PhonePe "Share receipt" screenshot, or pastes their debit SMS) → customer gets "jaankari bhej di"; contractor gets the screenshot + "✅ ₹X mark karo"; tap → customer gets the receipt + "Baaki: ₹…". Customer typing "maine bhej diya" → asked for a screenshot or SMS, nothing to the contractor | ✅ Pass (2026-12-05) | First run: only relayed as "[image bheja hai]"; built in 9d287ca. Retest: Haiku read ₹1, UPI ref 132782322854, payee piyushmwarghane@okaxis (4.5 s); contractor got screenshot + buttons; tap → payment 1 (₹1, payer Virendra Danav), RV/26-27/0001 to contractor and customer; all sends 200. Resending the same receipt (19:18) created a second open proof: the reader returned the PhonePe "T…" ID instead of the UTR. Fixed in 16c0868 (file hash + both refs) + 084952d (re-check at tap). Retest 20:04: matched by UTR, customer told "pehle hi record", nothing to the contractor, no new proof |
 
 ### A1. Onboarding and basics (C)
 
@@ -148,13 +148,13 @@ How a case is checked: prod log, DB rows, PDFs. Time-based jobs are pulled forwa
 
 | ID | Case | Result | Notes |
 |---|---|---|---|
-| A72 | Login with C's number outside the 24 h window → `login_otp` template code (first live use); inside → text code. |  |  |
+| A72 | Login with C's number outside the 24 h window → `login_otp` template code (first live use); inside → text code. | 🟡 Partly (2026-12-05) | Inside the 24 h window: text code → verify → session (contractor 2). The `login_otp` template path (window closed) not tried yet |
 | A73 | Wrong code ×N → rate limited; expired code rejected; logout. |  |  |
 | A74 | Unregistered number → no code sent, no hint whether the number exists. |  |  |
-| A75 | Home: greeting (IST), stats, metrics (time to sent, corrections, accept rate, days to advance). |  |  |
+| A75 | Home: greeting (IST), stats, metrics (time to sent, corrections, accept rate, days to advance). | ✅ Loads (2026-12-05) | /api/me, stats, quotes, payments all 200; visual check by the owner |
 | A76 | Quotes list/detail/PDF; payment stages; receipt download; mark received with amount; mark rejected; renew. |  |  |
-| A77 | Customers, payments pages match WhatsApp "hisaab". |  |  |
-| A78 | Settings: profile, address (appears on next PDF), GST scheme/GSTIN validation, UPI VPA validation, payment schedule. |  |  |
+| A77 | Customers, payments pages match WhatsApp "hisaab". | ✅ Loads (2026-12-05) | /api/customers and /api/payments 200 |
+| A78 | Settings: profile, address (appears on next PDF), GST scheme/GSTIN validation, UPI VPA validation, payment schedule. | 🟡 Opened (2026-12-05) | /api/settings 200; no edits tried yet |
 | A79 | Theme light/dark/system; phone layout (bottom tabs); PWA install; no clock-related hydration errors. |  |  |
 | A80 | Another contractor's quote id in the URL → 404 (scoping). |  |  |
 | A81 | Dashboard never messages K (no send buttons that reach customers). |  |  |

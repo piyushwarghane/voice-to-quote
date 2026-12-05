@@ -36,15 +36,21 @@ def for_milestone(db: Session, milestone_id: int) -> list[ReceiptVoucher]:
                            .order_by(ReceiptVoucher.id)))
 
 
-def share_lines(lines: list[dict], stage_total: Decimal, received: Decimal) -> list[dict]:
-    """A part payment's GST-inclusive share of the stage's lines: each line's gross (amount + its GST) is
-    scaled by received / stage gross, then split back into taxable value. [CA]"""
+def share_lines(lines: list[dict], stage_total: Decimal, received: Decimal, taxed: bool = True) -> list[dict]:
+    """A part payment's share of the stage's lines. Regular scheme: its GST-inclusive share (each line's gross,
+    amount + its GST, scaled by received / stage gross, then split back into taxable value). [CA]
+    Composition / unregistered (`taxed=False`): no GST is charged (gst-rules rule 2/3), so the rate-card's GST %
+    is ignored and each line is simply its share of what was received."""
     priced = [ln for ln in lines if ln.get("amount") is not None]
-    gross = [Decimal(str(ln["amount"])) * (100 + Decimal(str(ln.get("gst_rate") or 0))) / 100 for ln in priced]
+
+    def rate(ln: dict) -> Decimal:
+        return Decimal(str(ln.get("gst_rate") or 0)) if taxed else Decimal("0")
+
+    gross = [Decimal(str(ln["amount"])) * (100 + rate(ln)) / 100 for ln in priced]
     total = sum(gross, Decimal("0")) or Decimal(stage_total)
     out = []
     for ln, g in zip(priced, gross):
-        taxable = exclusive_of_gst(g * Decimal(received) / total, Decimal(str(ln.get("gst_rate") or 0)))
+        taxable = exclusive_of_gst(g * Decimal(received) / total, rate(ln))
         out.append({**ln, "description": f"Part payment towards {ln['description']}", "qty": "1",
                     "rate": str(taxable), "amount": str(taxable)})
     return out
@@ -59,7 +65,8 @@ def issue(db: Session, c: Contractor, ms: Milestone, quote: Quote, payment: Paym
     seq = db.scalar(select(func.count()).select_from(ReceiptVoucher).where(
         ReceiptVoucher.contractor_id == c.id, ReceiptVoucher.number.like(f"{prefix}%")))
     whole = Decimal(payment.amount) == Decimal(ms.amount)
-    lines = ms.lines if whole else share_lines(ms.lines or [], ms.amount, payment.amount)
+    lines = ms.lines if whole else share_lines(ms.lines or [], ms.amount, payment.amount,
+                                               taxed=c.gst_scheme == "regular")
     rv = ReceiptVoucher(contractor_id=c.id, quote_id=quote.id, milestone_id=ms.id, payment_id=payment.id,
                         number=f"{prefix}{seq + 1:04d}", amount=payment.amount, lines=lines, received_at=received,
                         public_token=secrets.token_urlsafe(9))

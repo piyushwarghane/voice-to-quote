@@ -180,3 +180,30 @@ def test_amount_then_received_word_is_a_payment(text, paid):
     from app.pipeline.followups import is_paid
 
     assert is_paid(text) is paid
+
+
+@pytest.mark.parametrize("scheme", ["unregistered", "composition"])
+def test_share_lines_without_gst_scheme_keeps_the_amount_received(scheme):
+    """Live bug 2026-12-05: an unregistered contractor's ₹1 receipt showed a 0.85 line (18% split out)."""
+    lines = [{"description": "Work", "hsn_sac": "", "gst_rate": "18", "amount": "200000.00"},
+             {"description": "Ceiling", "hsn_sac": "", "gst_rate": "18", "amount": "29200.00"}]
+    total = compute_totals(lines, "27", None, scheme).grand_total  # ₹2,29,200: no tax on a bill of supply
+    one = receipts.share_lines(lines, total, D("1"), taxed=False)
+    assert sum(D(ln["amount"]) for ln in one) == D("1.00")
+    part = receipts.share_lines(lines, total, D("10000"), taxed=False)
+    assert [ln["amount"] for ln in part] == ["8726.00", "1274.00"]  # 10,000 × 2,00,000 / 2,29,200 = 8,726.00
+    t = compute_totals(part, "27", None, scheme)
+    assert t.cgst == t.sgst == t.igst == 0 and t.grand_total == D("10000")
+
+
+async def test_unregistered_part_payment_receipt_line_is_the_amount_received(contractor):
+    with SessionLocal() as db:
+        c = db.query(Contractor).one()
+        c.gst_scheme, c.gstin = "unregistered", None
+        db.commit()
+    wa, convo, qid = await _accepted()  # one full payment, no advance
+    ms = _ms(qid)[0]
+    with SessionLocal() as db:
+        ledger.record_payment(db, db.query(Contractor).one(), "milestone", ms.id, D("1"))
+    [rv] = _vouchers()
+    assert sum(D(ln["amount"]) for ln in rv.lines) == D("1.00") and rv.amount == D("1")
